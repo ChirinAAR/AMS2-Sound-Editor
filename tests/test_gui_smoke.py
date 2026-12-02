@@ -490,12 +490,12 @@ def main() -> None:
                     err_msgs.clear()
                     app.cmd_confirm_modified_edit()
                     timeout2 = time.time() + 60
-                    while not any("Modified Sound Updated!" in m for m in info_msgs) and not err_msgs and time.time() < timeout2:
+                    while not any("Changes applied successfully." in m for m in info_msgs) and not err_msgs and time.time() < timeout2:
                         app.update()
                         time.sleep(0.05)
 
                     assert not err_msgs, f"Confirm reportó error: {err_msgs}"
-                    assert any("Modified Sound Updated!" in m for m in info_msgs), (
+                    assert any("Changes applied successfully." in m for m in info_msgs), (
                         f"Confirm no completó la re-inyección. info={info_msgs} status={app.status_var.get()}"
                     )
                     assert app._current_view == "modified", f"Vista esperada 'modified', actual: {app._current_view}"
@@ -591,7 +591,7 @@ def main() -> None:
                     errs9.clear()
                     app._run_inject_vanilla()
                     t9 = time.time() + 60
-                    while not any("Sound Successfully Imported" in m for m in msgs9) and not errs9 and time.time() < t9:
+                    while not any("Sound imported successfully." in m for m in msgs9) and not errs9 and time.time() < t9:
                         app.update()
                         time.sleep(0.05)
                     assert not errs9, f"Error en inyección Exterior-only: {errs9}"
@@ -609,7 +609,7 @@ def main() -> None:
                     errs9.clear()
                     app._run_inject_vanilla()
                     t9 = time.time() + 60
-                    while not any("Sound Successfully Imported" in m for m in msgs9) and not errs9 and time.time() < t9:
+                    while not any("Sound imported successfully." in m for m in msgs9) and not errs9 and time.time() < t9:
                         app.update()
                         time.sleep(0.05)
                     assert not errs9, f"Error en inyección Interior-only: {errs9}"
@@ -636,20 +636,187 @@ def main() -> None:
                     assert app.vanilla_selected_vehicle.has_multi_engine_variants
                     assert app.vanilla_ev_box.winfo_manager() == "grid", "El panel multi-evento debía mostrarse para F_Ultimate_2022"
                     assert "Surgical EVIB Proxy" in app.vanilla_event_target_badge_var.get()
+                    assert "legacy/unused" in app.vanilla_event_target_badge_var.get().lower(), (
+                        f"Badge debía indicar eventos legacy en F_Ultimate_2022: {app.vanilla_event_target_badge_var.get()}"
+                    )
                     assert app.vanilla_event_target_mode_var.get() == "all"
 
+                    # 10c. Verificar apertura del selector enriquecido (badges, vehículos, preview ▶) y cierre limpio
                     app.vanilla_event_target_mode_var.set("specific")
                     app._on_vanilla_event_target_mode_changed()
                     assert str(app.btn_choose_vanilla_events["state"]) == "normal"
+                    app.cmd_open_vanilla_event_picker()
+                    app.update()
+                    dlg10 = getattr(app, "_last_vanilla_event_picker_dlg", None)
+                    assert dlg10 is not None and dlg10.winfo_exists(), "El diálogo selector de eventos debía abrirse correctamente"
+                    dlg10.destroy()
+                    app.update()
+
+                    # Verificar badge multi-auto en Audi_V10_GT3
+                    app.vanilla_search_var.set("Audi V10 GT3")
+                    app._filter_vanilla_vehicles()
+                    if app.vanilla_selected_vehicle is not None and "audi_v10_gt3" in app.vanilla_selected_vehicle.vehicle_id.lower():
+                        assert "Shared multi-car bank" in app.vanilla_event_target_badge_var.get(), (
+                            f"Badge debía indicar banco compartido multi-auto: {app.vanilla_event_target_badge_var.get()}"
+                        )
+                        assert "Surgical EVIB Proxy" in app.vanilla_event_target_badge_var.get()
 
                     app.vanilla_search_var.set("Corvette C8 GT3R")
                     app._filter_vanilla_vehicles()
                     assert app.vanilla_selected_vehicle is not None
                     assert not app.vanilla_selected_vehicle.has_multi_engine_variants
                     assert app.vanilla_ev_box.winfo_manager() == "", "El panel multi-evento debía ocultarse en bancos de 1 solo auto"
+
+                    # 10b. Flujo GUI completo de apilado 2-pasos en Audi_V10_GT3 (Pass 1 Huracán -> Pass 2 R8 GT3 con layer por defecto + Edit Modified Sound)
+                    audi_orig_v = next(
+                        (v for v in real_mgr.scan_catalog() if "audi_v10_gt3" in v.vehicle_id.lower() and v.ai_bank_path and v.ai_bank_path.is_file()),
+                        None,
+                    )
+                    if audi_orig_v is not None and mod_bank.is_file():
+                        from ams2_sound_porter.porter_engine import verify_fmod_bank_integrity
+                        ap_src = real_mgr.backup_dir / audi_orig_v.vehicle_id / audi_orig_v.bank_path.name
+                        if not ap_src.is_file():
+                            ap_src = audi_orig_v.bank_path
+                        aa_src = real_mgr.backup_dir / audi_orig_v.vehicle_id / audi_orig_v.ai_bank_path.name
+                        if not aa_src.is_file():
+                            aa_src = audi_orig_v.ai_bank_path
+                        with tempfile.TemporaryDirectory() as sbx10_dir:
+                            sbx10_root = Path(sbx10_dir) / "AMS2"
+                            sbx10_bk = Path(sbx10_dir) / "backups"
+                            rp10 = audi_orig_v.bank_path.relative_to(real_mgr.ams2_root)
+                            ra10 = audi_orig_v.ai_bank_path.relative_to(real_mgr.ams2_root)
+                            (sbx10_root / rp10).parent.mkdir(parents=True, exist_ok=True)
+                            (sbx10_root / rp10).write_bytes(ap_src.read_bytes())
+                            (sbx10_root / ra10).write_bytes(aa_src.read_bytes())
+                            sbx10_mgr = VanillaVehicleManager(ams2_root=sbx10_root, backup_dir=sbx10_bk)
+                            sv10 = sbx10_mgr.scan_catalog(force=True)[0]
+                            sbx10_mgr.load_vehicle_events_info(sv10)
+
+                            app.vanilla_mgr = sbx10_mgr
+                            app.vanilla_search_var.set("")
+                            app._populate_vanilla_vehicles_list(select_id=sv10.vehicle_id)
+                            app.show_view("vanilla")
+                            app.vanilla_audio_scope_var.set("full")
+                            app._on_vanilla_scope_changed()
+
+                            # Pass 1: Huracán con AC banco #1
+                            app._load_source_library_from_bank(ac_ref_bank)
+                            hur_p_set = {e.guid_str.lower() for e in sv10.player_engine_variants if "huracan" in e.short_name.lower()}
+                            hur_a_set = {e.guid_str.lower() for e in sv10.ai_engine_variants if "huracan" in e.short_name.lower()}
+                            app.vanilla_event_target_mode_var.set("specific")
+                            app.vanilla_selected_player_ev_guids = set(hur_p_set)
+                            app.vanilla_selected_ai_ev_guids = set(hur_a_set)
+                            app._refresh_vanilla_multi_event_ui(reset_selection=False)
+
+                            msgs9.clear(); errs9.clear()
+                            app._run_inject_vanilla()
+                            t10 = time.time() + 90
+                            while not any("Sound imported successfully." in m for m in msgs9) and not errs9 and time.time() < t10:
+                                app.update(); time.sleep(0.05)
+                            assert not errs9, f"Error en Pass 1 quirúrgico Audi_V10_GT3: {errs9}"
+                            sv10 = app.vanilla_selected_vehicle
+                            assert sv10 is not None and sv10.is_modified and sv10.surgical_mode
+                            assert len(sv10.surgical_layers) == 1
+                            # Tras Pass 1, layering debe quedar ACTIVO por defecto y los eventos de Huracán desmarcados!
+                            assert app.vanilla_layer_on_modified_var.get() is True, "layer_on_modified debió activarse por defecto tras Pass 1!"
+                            assert not (hur_p_set & app.vanilla_selected_player_ev_guids), "Los eventos ya modificados no deberían pre-marcarse!"
+                            # Verificar apertura del diálogo también sobre banco YA modificado (incluye layer_fr y Select Unmodified)
+                            app.cmd_open_vanilla_event_picker()
+                            app.update()
+                            dlg_mod10 = getattr(app, "_last_vanilla_event_picker_dlg", None)
+                            assert dlg_mod10 is not None and dlg_mod10.winfo_exists()
+                            dlg_mod10.destroy()
+                            app.update()
+
+                            # Pass 2: R8 LMS GT3 apilado con AC banco #2 (sin tocar vanilla_layer_on_modified_var!)
+                            app._load_source_library_from_bank(mod_bank, guids_path=mod_guids)
+                            r8_p_set = {e.guid_str.lower() for e in sv10.player_engine_variants if "r8_lms_gt3" in e.short_name.lower()}
+                            r8_a_set = {e.guid_str.lower() for e in sv10.ai_engine_variants if "r8_lms_gt3" in e.short_name.lower()}
+                            app.vanilla_event_target_mode_var.set("specific")
+                            app.vanilla_selected_player_ev_guids = set(r8_p_set)
+                            app.vanilla_selected_ai_ev_guids = set(r8_a_set)
+                            app._refresh_vanilla_multi_event_ui(reset_selection=False)
+                            assert app.chk_vanilla_layer_on_modified.winfo_manager() == "pack"
+
+                            msgs9.clear(); errs9.clear()
+                            app._run_inject_vanilla()
+                            t10 = time.time() + 90
+                            while not any("Sound imported successfully." in m for m in msgs9) and not errs9 and time.time() < t10:
+                                app.update(); time.sleep(0.05)
+                            assert not errs9, f"Error en Pass 2 apilado Audi_V10_GT3: {errs9}"
+                            sv10 = app.vanilla_selected_vehicle
+                            assert len(sv10.surgical_layers) == 2, f"Se esperaban 2 capas quirúrgicas: {sv10.surgical_layers}"
+                            assert not verify_fmod_bank_integrity(sv10.bank_path.read_bytes())
+                            assert not verify_fmod_bank_integrity(sv10.ai_bank_path.read_bytes())
+                            assert b"EVIT" in sv10.bank_path.read_bytes() and b"EVIN" not in sv10.bank_path.read_bytes()
+
+                            # Verificar Edit Modified Sounds -> Confirm sobre banco de 2 capas (conserva ambas capas en Player y AI!)
+                            app.cmd_open_modified_vehicle_editor(sv10)
+                            app.update()
+                            msgs9.clear(); errs9.clear()
+                            app.cmd_confirm_modified_edit()
+                            t10 = time.time() + 90
+                            while not any("Changes applied successfully." in m for m in msgs9) and not errs9 and time.time() < t10:
+                                app.update(); time.sleep(0.05)
+                            assert not errs9, f"Error en Edit Modified Sounds sobre banco de 2 capas: {errs9}"
+                            assert not verify_fmod_bank_integrity(sv10.bank_path.read_bytes())
+                            assert not verify_fmod_bank_integrity(sv10.ai_bank_path.read_bytes())
+                            assert len(sv10.surgical_layers) == 2
+                            print("   Apilado GUI 2-pasos + layer por defecto + Edit Modified Sound multi-capa verificado al 100%!")
+
+                    app.vanilla_mgr = real_mgr
                     app.vanilla_search_var.set("")
                     app._filter_vanilla_vehicles()
-                    print("   UI contextual multi-evento (Opción C) verificada al 100%!")
+
+                    # 10d. Verificar exportación directa 'Export as Mod (.zip)' sin diálogo (Vanilla + Edit modified sounds)
+                    assert hasattr(app, "btn_modified_export_zip"), "Debe existir el botón 'Export as .zip' en Edit modified sounds"
+                    app.vanilla_search_var.set("Audi V10 GT3")
+                    app._filter_vanilla_vehicles()
+                    if app.vanilla_selected_vehicle is not None and ac_ref_bank.is_file():
+                        app._load_source_library_from_bank(ac_ref_bank)
+                        app.vanilla_audio_scope_var.set("full")
+                        app._on_vanilla_scope_changed()
+
+                        import zipfile as _zf10d
+                        with tempfile.TemporaryDirectory() as td10d:
+                            # 1) Direct Vanilla export (sin diálogo)
+                            out_z_cm = Path(td10d) / "AMS2_SoundMod_Audi_V10_GT3.zip"
+                            msgs9.clear(); errs9.clear()
+                            app.cmd_open_vanilla_mod_zip_dialog(zip_output_path=out_z_cm)
+                            t10d = time.time() + 90
+                            while not any("Exported to Desktop:" in m for m in msgs9) and not errs9 and time.time() < t10d:
+                                app.update(); time.sleep(0.05)
+                            assert not errs9, f"Error en exportación GUI CM-Ready Mod .zip: {errs9}"
+                            assert any("Exported to Desktop:" in m for m in msgs9)
+                            assert out_z_cm.is_file()
+                            with _zf10d.ZipFile(out_z_cm) as zf_cm:
+                                zn_cm = set(zf_cm.namelist())
+                                assert "Audio/AMS2/Vehicles/Sort/A/Audi/Audi_V10_GT3.bank" in zn_cm
+                                assert "Audio/AMS2/Vehicles/Sort/A/Audi/Audi_V10_GT3_AI.bank" in zn_cm
+                                assert "UserData/AMS2_Sound_Mods/AMS2_SoundMod_Audi_V10_GT3.txt" in zn_cm
+
+                            # 2) Direct export from 'Edit modified sounds'
+                            out_z_mod = Path(td10d) / "AMS2_SoundMod_Modified_Audi.zip"
+                            msgs9.clear(); errs9.clear()
+                            app.cmd_export_modified_vehicle_zip(
+                                veh=app.vanilla_selected_vehicle,
+                                zip_output_path=out_z_mod,
+                            )
+                            t10d = time.time() + 90
+                            while not any("Exported to Desktop:" in m for m in msgs9) and not errs9 and time.time() < t10d:
+                                app.update(); time.sleep(0.05)
+                            assert not errs9, f"Error en exportación GUI Edit Modified Sounds .zip: {errs9}"
+                            assert any("Exported to Desktop:" in m for m in msgs9)
+                            assert out_z_mod.is_file()
+                            with _zf10d.ZipFile(out_z_mod) as zf_m:
+                                zn_m = set(zf_m.namelist())
+                                assert "Audio/AMS2/Vehicles/Sort/A/Audi/Audi_V10_GT3.bank" in zn_m
+                                assert "UserData/AMS2_Sound_Mods/AMS2_SoundMod_Modified_Audi.txt" in zn_m
+                        print("   Exportación directa CM-Ready .zip (Vanilla + Edit modified sounds, sin diálogo) verificada al 100%!")
+
+                    app.vanilla_search_var.set("")
+                    app._filter_vanilla_vehicles()
+                    print("   UI contextual multi-evento (Opción C) + Mod .zip (Opción A) verificada al 100%!")
                 finally:
                     app.vanilla_audio_scope_var.set("full")
                     app._on_vanilla_scope_changed()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import queue
 import re
@@ -31,6 +32,7 @@ from .porter_engine import (
     SlotMappingConfig,
     SourceAudioLibrary,
     ThrottleCutConfig,
+    VanillaBankModZipSummary,
     _extract_native_engine_max_rpm,
     _extract_native_exterior_spatializers,
     apply_band_edits_to_bank,
@@ -46,6 +48,8 @@ from .porter_engine import (
     collect_vanilla_scope_targets,
     estimate_engine_rpm_bounds,
     export_ams2_mod_package,
+    export_modified_vanilla_to_mod_zip,
+    export_vanilla_bank_mod_zip,
     graft_ac_into_native_bank_surgical,
     merge_ported_events_into_native_bank,
     sync_faithful_assetto_corsa_setup,
@@ -910,31 +914,22 @@ class SoundPorterApp(tk.Tk):
             padx=14,
             pady=10,
         )
-        self.vanilla_ev_box.grid(row=5, column=2, sticky="w", pady=(12, 4))
-
-        tk.Label(
-            self.vanilla_ev_box,
-            textvariable=self.vanilla_event_target_badge_var,
-            bg=BG_CARD,
-            fg="#38bdf8",
-            font=("Segoe UI", 10, "bold"),
-            anchor="w",
-        ).pack(anchor="w", pady=(0, 6))
+        self.vanilla_ev_box.grid(row=5, column=2, sticky="ew", pady=(12, 4))
 
         tk.Radiobutton(
             self.vanilla_ev_box,
-            text="All engine events in this bank (Surgical EVIB Proxy — Recommended)",
+            text="All engine events in this bank",
             variable=self.vanilla_event_target_mode_var,
             value="all",
             command=self._on_vanilla_event_target_mode_changed,
             **rb_opts,
-        ).pack(anchor="w", pady=(0, 4))
+        ).pack(anchor="w", pady=(0, 6))
 
         spec_row = tk.Frame(self.vanilla_ev_box, bg=BG_CARD)
         spec_row.pack(anchor="w", fill="x")
         tk.Radiobutton(
             spec_row,
-            text="Select specific events / cars only (other cars stay vanilla)",
+            text="Select specific events",
             variable=self.vanilla_event_target_mode_var,
             value="specific",
             command=self._on_vanilla_event_target_mode_changed,
@@ -952,10 +947,25 @@ class SoundPorterApp(tk.Tk):
             bd=1,
             relief="solid",
             cursor="hand2",
-            padx=10,
-            pady=2,
+            padx=12,
+            pady=3,
         )
-        self.btn_choose_vanilla_events.pack(side="left", padx=(14, 0))
+        self.btn_choose_vanilla_events.pack(side="left", padx=(20, 0))
+
+        self.chk_vanilla_layer_on_modified = tk.Checkbutton(
+            self.vanilla_ev_box,
+            text="Keep previously modified events",
+            variable=self.vanilla_layer_on_modified_var,
+            command=lambda: self._refresh_vanilla_multi_event_ui(reset_selection=False),
+            bg=BG_CARD,
+            fg="#fbbf24",
+            activebackground=BG_CARD,
+            activeforeground="#fde68a",
+            selectcolor=BG_INPUT,
+            font=("Segoe UI", 10),
+            anchor="w",
+            cursor="hand2",
+        )
 
         self.vanilla_ev_summary_lbl = tk.Label(
             rows,
@@ -980,14 +990,31 @@ class SoundPorterApp(tk.Tk):
             fg="#ffffff",
             activebackground="#2563eb",
             activeforeground="#ffffff",
-            font=("Segoe UI", 14),
+            font=("Segoe UI", 13, "bold"),
             bd=1,
             relief="solid",
             cursor="hand2",
-            width=24,
+            width=18,
             pady=6,
         )
-        self.btn_vanilla_import.pack(side="left", padx=(0, 24))
+        self.btn_vanilla_import.pack(side="left", padx=(0, 14))
+
+        self.btn_vanilla_export_zip = tk.Button(
+            actions,
+            text="Export as Mod (.zip)",
+            command=self.cmd_open_vanilla_mod_zip_dialog,
+            bg=ACCENT_GREEN_HOVER,
+            fg="#ffffff",
+            activebackground="#047857",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 13, "bold"),
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            width=20,
+            pady=6,
+        )
+        self.btn_vanilla_export_zip.pack(side="left", padx=(0, 14))
 
         tk.Button(
             actions,
@@ -997,13 +1024,13 @@ class SoundPorterApp(tk.Tk):
             fg="#f1f5f9",
             activebackground="#25344d",
             activeforeground="#ffffff",
-            font=("Segoe UI", 13),
+            font=("Segoe UI", 12),
             bd=1,
             relief="solid",
             cursor="hand2",
-            width=20,
+            width=17,
             pady=6,
-        ).pack(side="left", padx=(0, 24))
+        ).pack(side="left", padx=(0, 14))
 
         tk.Button(
             actions,
@@ -1013,11 +1040,11 @@ class SoundPorterApp(tk.Tk):
             fg="#f1f5f9",
             activebackground="#25344d",
             activeforeground="#ffffff",
-            font=("Segoe UI", 13),
+            font=("Segoe UI", 12),
             bd=1,
             relief="solid",
             cursor="hand2",
-            width=22,
+            width=20,
             pady=6,
         ).pack(side="left")
 
@@ -1133,7 +1160,24 @@ class SoundPorterApp(tk.Tk):
             width=24,
             pady=6,
         )
-        self.btn_modified_edit.pack(side="left", padx=(0, 20))
+        self.btn_modified_edit.pack(side="left", padx=(0, 14))
+
+        self.btn_modified_export_zip = tk.Button(
+            actions,
+            text="Export as .zip",
+            command=self.cmd_export_modified_vehicle_zip,
+            bg=ACCENT_GREEN,
+            fg="#ffffff",
+            activebackground=ACCENT_GREEN_HOVER,
+            activeforeground="#ffffff",
+            font=("Segoe UI", 13),
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            width=18,
+            pady=6,
+        )
+        self.btn_modified_export_zip.pack(side="left", padx=(0, 14))
 
         tk.Button(
             actions,
@@ -1211,79 +1255,101 @@ class SoundPorterApp(tk.Tk):
             pady=4,
         )
 
-        content = ttk.Frame(self.view_test_edit, style="Panel.TFrame", padding=(10, 6))
+        content = tk.Frame(self.view_test_edit, bg=BG_DARK, padx=16, pady=10)
         content.pack(fill="both", expand=True)
 
-        # Barra de vistas: Views: (o) Interior  ( ) Exterior  [+] [-]
-        view_bar = ttk.Frame(content, style="Panel.TFrame", padding=(4, 4))
-        view_bar.pack(fill="x", side="top", pady=(0, 4))
-        ttk.Label(view_bar, text="Views:", style="Section.TLabel").pack(side="left", padx=(0, 12))
-        ttk.Radiobutton(
-            view_bar,
-            text="🎧 Interior (EngineInt + Cockpit)",
-            variable=self.rpm_view_persp_var,
-            value="int",
-            command=self._refresh_rpm_tab,
-        ).pack(side="left", padx=(0, 14))
-        ttk.Radiobutton(
-            view_bar,
-            text="🔊 Exterior (EngineExt)",
-            variable=self.rpm_view_persp_var,
-            value="ext",
-            command=self._refresh_rpm_tab,
-        ).pack(side="left", padx=(0, 14))
-        ttk.Button(view_bar, text="+", width=3, command=self.cmd_add_rpm_band).pack(side="left", padx=(0, 4))
-        ttk.Button(view_bar, text="-", width=3, command=self.cmd_delete_rpm_band).pack(side="left")
+        def _btn(parent: tk.Widget, text: str, cmd: Any, primary: bool = False, width: int | None = None) -> tk.Button:
+            kw: dict[str, Any] = {
+                "text": text,
+                "command": cmd,
+                "bg": (ACCENT_BLUE if primary else BG_CARD),
+                "fg": ("#ffffff" if primary else FG_TEXT),
+                "activebackground": (ACCENT_BLUE_HOVER if primary else "#25344d"),
+                "activeforeground": "#ffffff",
+                "font": ("Segoe UI", 10, "bold" if primary else "normal"),
+                "bd": 1,
+                "relief": "solid",
+                "cursor": "hand2",
+                "padx": 10,
+                "pady": 3,
+            }
+            if width is not None:
+                kw["width"] = width
+            return tk.Button(parent, **kw)
+
+        # Barra de vistas: Interior / Exterior + Añadir / Eliminar
+        view_bar = tk.Frame(content, bg=BG_DARK)
+        view_bar.pack(fill="x", side="top", pady=(0, 8))
+        tk.Label(view_bar, text="View:", bg=BG_DARK, fg=FG_TEXT, font=("Segoe UI", 11, "bold")).pack(
+            side="left", padx=(0, 10)
+        )
+        for lbl_v, val_v in (("Interior", "int"), ("Exterior", "ext")):
+            tk.Radiobutton(
+                view_bar,
+                text=lbl_v,
+                variable=self.rpm_view_persp_var,
+                value=val_v,
+                command=self._refresh_rpm_tab,
+                bg=BG_DARK,
+                fg=FG_TEXT,
+                activebackground=BG_DARK,
+                activeforeground="#ffffff",
+                selectcolor=BG_INPUT,
+                font=("Segoe UI", 10),
+                cursor="hand2",
+            ).pack(side="left", padx=(0, 14))
+        _btn(view_bar, "+", self.cmd_add_rpm_band, width=3).pack(side="left", padx=(0, 6))
+        _btn(view_bar, "-", self.cmd_delete_rpm_band, width=3).pack(side="left")
 
         # Canvas RPM
         self.rpm_canvas = tk.Canvas(
             content,
-            height=136,
+            height=130,
             bg=BG_INPUT,
             highlightthickness=1,
             highlightbackground=BORDER_COLOR,
             cursor="hand2",
         )
-        self.rpm_canvas.pack(fill="x", side="top", pady=(0, 6))
+        self.rpm_canvas.pack(fill="x", side="top", pady=(0, 8))
         self.rpm_canvas.bind("<Configure>", lambda _e: self._draw_rpm_bands_canvas())
         self.rpm_canvas.bind("<Button-1>", self._on_rpm_canvas_click)
 
         # Panel inferior: Simulador + Throttle Cut
-        sim_tcut_f = ttk.Frame(content, style="Panel.TFrame", padding=(4, 6))
-        sim_tcut_f.pack(fill="x", side="bottom")
+        sim_tcut_f = tk.Frame(content, bg=BG_DARK)
+        sim_tcut_f.pack(fill="x", side="bottom", pady=(6, 0))
 
-        sim_btns = ttk.Frame(sim_tcut_f, style="Panel.TFrame")
+        sim_btns = tk.Frame(sim_tcut_f, bg=BG_DARK)
         sim_btns.pack(fill="x", pady=(0, 8))
         self.btn_sim_int = tk.Button(
             sim_btns,
-            text="Test interior sound",
+            text="Test Interior",
             command=self.cmd_simulate_pass_int,
             bg=ACCENT_BLUE,
             fg="#ffffff",
-            activebackground="#2563eb",
+            activebackground=ACCENT_BLUE_HOVER,
             activeforeground="#ffffff",
-            font=("Segoe UI", 12),
+            font=("Segoe UI", 11),
             bd=1,
             relief="solid",
             cursor="hand2",
-            width=20,
+            width=16,
             pady=4,
         )
         self.btn_sim_int.pack(side="left", padx=(0, 8))
 
         self.btn_sim_ext = tk.Button(
             sim_btns,
-            text="Test exterior sound",
+            text="Test Exterior",
             command=self.cmd_simulate_pass_ext,
             bg=ACCENT_BLUE,
             fg="#ffffff",
-            activebackground="#2563eb",
+            activebackground=ACCENT_BLUE_HOVER,
             activeforeground="#ffffff",
-            font=("Segoe UI", 12),
+            font=("Segoe UI", 11),
             bd=1,
             relief="solid",
             cursor="hand2",
-            width=20,
+            width=16,
             pady=4,
         )
         self.btn_sim_ext.pack(side="left", padx=(0, 8))
@@ -1293,155 +1359,147 @@ class SoundPorterApp(tk.Tk):
             text="Stop",
             command=self.stop_audio_preview,
             bg=BG_CARD,
-            fg="#f1f5f9",
+            fg=FG_TEXT,
             activebackground="#25344d",
             activeforeground="#ffffff",
-            font=("Segoe UI", 12),
+            font=("Segoe UI", 11),
             bd=1,
             relief="solid",
             cursor="hand2",
-            width=12,
+            width=10,
             pady=4,
-        ).pack(side="left", padx=(0, 14))
+        ).pack(side="left", padx=(0, 12))
 
-        ttk.Label(sim_btns, textvariable=self.sim_stage_var, style="Muted.TLabel").pack(side="left")
+        tk.Label(sim_btns, textvariable=self.sim_stage_var, bg=BG_DARK, fg=FG_MUTED, font=("Segoe UI", 9)).pack(
+            side="left"
+        )
 
-        # Bloque Throttle Cut debajo de botones del simulador
-        tc_box = ttk.Frame(sim_tcut_f, style="Card.TFrame", padding=(8, 6))
-        tc_box.pack(anchor="w")
+        # Bloque Throttle Cut compacto
+        tc_box = tk.Frame(
+            sim_tcut_f,
+            bg=BG_PANEL,
+            padx=12,
+            pady=8,
+            highlightthickness=1,
+            highlightbackground=BORDER_COLOR,
+        )
+        tc_box.pack(fill="x")
 
-        tc_r1 = ttk.Frame(tc_box, style="Card.TFrame")
-        tc_r1.pack(anchor="w", pady=(0, 6))
-        ttk.Checkbutton(
+        tc_r1 = tk.Frame(tc_box, bg=BG_PANEL)
+        tc_r1.pack(fill="x", pady=(0, 6))
+        tk.Checkbutton(
             tc_r1,
-            text="Inject Throttle Cut into engine",
+            text="Throttle Cut",
             variable=self.tcut_enabled_var,
-        ).pack(side="left", padx=(0, 8))
-        ttk.Entry(tc_r1, textvariable=self.tcut_gain_var, width=5).pack(side="left", padx=(0, 8))
-        ttk.Label(tc_r1, text="Gain (dB):", style="Card.TLabel").pack(side="left")
+            bg=BG_PANEL,
+            fg=FG_TEXT,
+            activebackground=BG_PANEL,
+            activeforeground="#ffffff",
+            selectcolor=BG_INPUT,
+            font=("Segoe UI", 10, "bold"),
+            cursor="hand2",
+        ).pack(side="left", padx=(0, 12))
+        tk.Label(tc_r1, text="Gain (dB):", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 9)).pack(
+            side="left", padx=(0, 4)
+        )
+        ttk.Entry(tc_r1, textvariable=self.tcut_gain_var, width=6).pack(side="left")
 
-        tc_r2 = ttk.Frame(tc_box, style="Card.TFrame")
-        tc_r2.pack(anchor="w")
-        ttk.Label(tc_r2, text="Cut INT:", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        tc_r2 = tk.Frame(tc_box, bg=BG_PANEL)
+        tc_r2.pack(fill="x")
+        tk.Label(tc_r2, text="INT:", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
         self.tcut_int_combo = ttk.Combobox(tc_r2, textvariable=self.tcut_int_combo_var, state="readonly", width=26)
         self.tcut_int_combo.pack(side="left", padx=(0, 4))
         self.tcut_int_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_tcut_combo_selected("int"))
-        ttk.Button(tc_r2, text="▶", width=3, command=lambda: self.cmd_preview_throttle_cut("int")).pack(
-            side="left", padx=(0, 3)
-        )
-        ttk.Button(tc_r2, text="📂", width=3, command=lambda: self.cmd_pick_tcut_wav("int")).pack(
-            side="left", padx=(0, 14)
-        )
+        _btn(tc_r2, "▶", lambda: self.cmd_preview_throttle_cut("int"), width=3).pack(side="left", padx=(0, 4))
+        _btn(tc_r2, "WAV", lambda: self.cmd_pick_tcut_wav("int")).pack(side="left", padx=(0, 16))
 
-        ttk.Label(tc_r2, text="Cut EXT:", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        tk.Label(tc_r2, text="EXT:", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 9)).pack(side="left", padx=(0, 4))
         self.tcut_ext_combo = ttk.Combobox(tc_r2, textvariable=self.tcut_ext_combo_var, state="readonly", width=26)
         self.tcut_ext_combo.pack(side="left", padx=(0, 4))
         self.tcut_ext_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_tcut_combo_selected("ext"))
-        ttk.Button(tc_r2, text="▶", width=3, command=lambda: self.cmd_preview_throttle_cut("ext")).pack(
-            side="left", padx=(0, 3)
+        _btn(tc_r2, "▶", lambda: self.cmd_preview_throttle_cut("ext"), width=3).pack(side="left", padx=(0, 4))
+        _btn(tc_r2, "WAV", lambda: self.cmd_pick_tcut_wav("ext")).pack(side="left")
+
+        # Panel de edición de bandas
+        band_ed = tk.Frame(
+            content,
+            bg=BG_PANEL,
+            padx=12,
+            pady=8,
+            highlightthickness=1,
+            highlightbackground=BORDER_COLOR,
         )
-        ttk.Button(tc_r2, text="📂", width=3, command=lambda: self.cmd_pick_tcut_wav("ext")).pack(side="left")
+        band_ed.pack(fill="x", side="bottom", pady=(0, 4))
 
-        # Panel de edición numérica de bandas (encima del simulador)
-        band_ed = ttk.Frame(content, style="Card.TFrame", padding=(10, 7))
-        band_ed.pack(fill="x", side="bottom", pady=(0, 6))
+        bed_r1 = tk.Frame(band_ed, bg=BG_PANEL)
+        bed_r1.pack(fill="x", pady=(0, 6))
+        _btn(bed_r1, "Shift Root RPM", self.cmd_batch_shift_all_root_rpm).pack(side="left", padx=(0, 4))
+        ttk.Entry(bed_r1, textvariable=self.batch_root_rpm_var, width=6).pack(side="left", padx=(0, 10))
+        _btn(bed_r1, "Shift RPM", self.cmd_batch_shift_all_rpm).pack(side="left", padx=(0, 4))
+        ttk.Entry(bed_r1, textvariable=self.batch_rpm_var, width=6).pack(side="left", padx=(0, 10))
+        _btn(bed_r1, "Gain All (dB)", self.cmd_batch_gain_all_bands).pack(side="left", padx=(0, 4))
+        ttk.Entry(bed_r1, textvariable=self.batch_gain_var, width=5).pack(side="left", padx=(0, 10))
+        _btn(bed_r1, "▶ Preview", self.cmd_preview_selected_band_sample).pack(side="left")
 
-        bed_r1 = ttk.Frame(band_ed, style="Card.TFrame")
-        bed_r1.pack(fill="x", pady=(0, 5))
-        ttk.Button(
-            bed_r1,
-            text="Shift all Root RPM",
-            command=self.cmd_batch_shift_all_root_rpm,
-        ).pack(side="left", padx=(0, 4))
-        ttk.Entry(bed_r1, textvariable=self.batch_root_rpm_var, width=6).pack(side="left", padx=(0, 8))
-        ttk.Button(
-            bed_r1,
-            text="Shift all RPM",
-            command=self.cmd_batch_shift_all_rpm,
-        ).pack(side="left", padx=(0, 4))
-        ttk.Entry(bed_r1, textvariable=self.batch_rpm_var, width=6).pack(side="left", padx=(0, 8))
-        ttk.Button(
-            bed_r1,
-            text="Amplify all bands",
-            command=self.cmd_batch_gain_all_bands,
-        ).pack(side="left", padx=(0, 4))
-        ttk.Entry(bed_r1, textvariable=self.batch_gain_var, width=5).pack(side="left", padx=(0, 8))
-        ttk.Button(
-            bed_r1,
-            text="▶ Preview Band Sample",
-            command=self.cmd_preview_selected_band_sample,
-        ).pack(side="left")
-
-        self.selected_band_lbl = ttk.Label(bed_r1, text="", style="CardMuted.TLabel")
+        self.selected_band_lbl = tk.Label(bed_r1, text="", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 9))
         self.selected_band_lbl.pack(side="right")
 
-        bed_r_sample = ttk.Frame(band_ed, style="Card.TFrame")
-        bed_r_sample.pack(fill="x", pady=(0, 5))
-        ttk.Label(bed_r_sample, text="Assigned Sample / Replacement:", style="Card.TLabel").pack(side="left", padx=(0, 6))
+        bed_r_sample = tk.Frame(band_ed, bg=BG_PANEL)
+        bed_r_sample.pack(fill="x", pady=(0, 6))
+        tk.Label(bed_r_sample, text="Sample:", bg=BG_PANEL, fg=FG_TEXT, font=("Segoe UI", 10)).pack(
+            side="left", padx=(0, 6)
+        )
         self.band_source_combo = ttk.Combobox(
             bed_r_sample,
             textvariable=self.band_source_var,
             state="readonly",
-            width=48,
+            width=44,
         )
         self.band_source_combo.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.band_source_combo.bind("<<ComboboxSelected>>", self._on_band_source_combo_selected)
-        ttk.Button(bed_r_sample, text="📂 WAV...", width=8, command=self.cmd_pick_band_custom_wav).pack(
-            side="left", padx=(0, 6)
-        )
-        self.btn_overwrite_sample = ttk.Button(
-            bed_r_sample,
-            text="🔁 Overwrite Sample",
-            command=self.cmd_overwrite_selected_band_sample,
-        )
+        _btn(bed_r_sample, "WAV...", self.cmd_pick_band_custom_wav).pack(side="left", padx=(0, 6))
+        self.btn_overwrite_sample = _btn(bed_r_sample, "Overwrite", self.cmd_overwrite_selected_band_sample)
         self.btn_overwrite_sample.pack(side="left", padx=(0, 6))
-        self.btn_reactivate_band = ttk.Button(
-            bed_r_sample,
-            text="♻ Reactivate Band",
-            command=self.cmd_reactivate_selected_band,
-        )
+        self.btn_reactivate_band = _btn(bed_r_sample, "Reactivate", self.cmd_reactivate_selected_band)
         self.btn_reactivate_band.pack(side="left")
 
-        bed_r2 = ttk.Frame(band_ed, style="Card.TFrame")
+        bed_r2 = tk.Frame(band_ed, bg=BG_PANEL)
         bed_r2.pack(fill="x")
         ed_fields = [
-            ("Min RPM:", self.band_rmin_var, 7),
-            ("Fade-In End:", self.band_fi_var, 7),
-            ("Fade-Out Start:", self.band_fo_var, 7),
-            ("Max RPM:", self.band_rmax_var, 7),
-            ("Root RPM (Pitch):", self.band_root_rpm_var, 8),
+            ("Min:", self.band_rmin_var, 7),
+            ("Fade-In:", self.band_fi_var, 7),
+            ("Fade-Out:", self.band_fo_var, 7),
+            ("Max:", self.band_rmax_var, 7),
+            ("Root RPM:", self.band_root_rpm_var, 8),
             ("Gain (dB):", self.band_gain_var, 6),
         ]
         for col_idx, (lbl_t, tk_v, w_ch) in enumerate(ed_fields):
-            ttk.Label(bed_r2, text=lbl_t, style="Card.TLabel").grid(
+            tk.Label(bed_r2, text=lbl_t, bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 9)).grid(
                 row=0, column=col_idx * 2, sticky="w", padx=(0, 4)
             )
             ttk.Entry(bed_r2, textvariable=tk_v, width=w_ch).grid(
                 row=0, column=col_idx * 2 + 1, sticky="w", padx=(0, 10)
             )
-        ttk.Button(
-            bed_r2,
-            text="✔ Apply Band Changes",
-            style="Primary.TButton",
-            command=self.cmd_apply_band_edit,
-        ).grid(row=0, column=len(ed_fields) * 2, sticky="e", padx=(6, 0))
+        _btn(bed_r2, "Apply", self.cmd_apply_band_edit, primary=True).grid(
+            row=0, column=len(ed_fields) * 2, sticky="e", padx=(6, 0)
+        )
 
         # Tabla central de Bandas RPM
-        b_tree_frame = ttk.Frame(content, style="Panel.TFrame")
-        b_tree_frame.pack(fill="both", expand=True, pady=(0, 6))
+        b_tree_frame = tk.Frame(content, bg=BG_PANEL, highlightthickness=1, highlightbackground=BORDER_COLOR)
+        b_tree_frame.pack(fill="both", expand=True, pady=(0, 8))
         bcols = ("idx", "role", "sample", "rmin", "fi", "fo", "rmax", "root_rpm", "gain", "status")
         self.rpm_tree = ttk.Treeview(b_tree_frame, columns=bcols, show="headings", selectmode="browse", height=6)
         bheadings = {
-            "idx": ("Band", 62),
-            "role": ("Layer / Role", 96),
-            "sample": ("Currently Assigned Sample", 265),
-            "rmin": ("Min RPM", 84),
-            "fi": ("Fade-In End", 92),
-            "fo": ("Fade-Out Start", 104),
-            "rmax": ("Max RPM", 84),
-            "root_rpm": ("Root RPM (Pitch)", 106),
-            "gain": ("Gain", 78),
-            "status": ("Status / Overlap", 195),
+            "idx": ("Band", 60),
+            "role": ("Role", 90),
+            "sample": ("Sample", 265),
+            "rmin": ("Min", 80),
+            "fi": ("Fade-In", 86),
+            "fo": ("Fade-Out", 92),
+            "rmax": ("Max", 80),
+            "root_rpm": ("Root RPM", 96),
+            "gain": ("Gain", 74),
+            "status": ("Status", 180),
         }
         for c, (txt, w) in bheadings.items():
             self.rpm_tree.heading(c, text=txt)
@@ -1485,7 +1543,14 @@ class SoundPorterApp(tk.Tk):
             self.ui_csdbin_status_var.set(".csdbin : Not selected")
 
     def _set_import_buttons_state(self, state: str) -> None:
-        for attr in ("btn_export", "btn_custom_import", "btn_vanilla_import", "btn_test_edit_confirm"):
+        for attr in (
+            "btn_export",
+            "btn_custom_import",
+            "btn_vanilla_import",
+            "btn_vanilla_export_zip",
+            "btn_modified_export_zip",
+            "btn_test_edit_confirm",
+        ):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.config(state=state)
@@ -1541,10 +1606,7 @@ class SoundPorterApp(tk.Tk):
 
     def cmd_open_csdbin_editor(self) -> None:
         if self.csd_doc is None:
-            messagebox.showwarning(
-                "No .csdbin loaded",
-                "Please select a car .csdbin file first (Step 3).",
-            )
+            messagebox.showwarning("Warning", "Select a .csdbin file first.")
             return
         self._populate_visual_csd_from_doc()
         self._sync_visual_to_raw_csd_editor()
@@ -1573,10 +1635,7 @@ class SoundPorterApp(tk.Tk):
 
     def cmd_open_test_edit(self, return_view: str) -> None:
         if self.source_lib is None or self.source_lib.fmod_bank is None:
-            messagebox.showwarning(
-                "No sound bank loaded",
-                "Please select an Assetto Corsa .bank file first (Step 1).",
-            )
+            messagebox.showwarning("Warning", "Select a source .bank file first.")
             return
         self._editing_modified_vanilla = False
         self._modified_edit_vehicle = None
@@ -1626,44 +1685,113 @@ class SoundPorterApp(tk.Tk):
 
         if reset_selection:
             self.vanilla_event_target_mode_var.set("all")
-            self.vanilla_selected_player_ev_guids = {ev.guid_str.lower() for ev in v.player_engine_variants}
-            self.vanilla_selected_ai_ev_guids = {ev.guid_str.lower() for ev in v.ai_engine_variants}
-            self.vanilla_layer_on_modified_var.set(False)
+            mod_p_prev = {g.lower() for g in (getattr(v, "modified_player_event_guids", None) or ())}
+            mod_ai_prev = {g.lower() for g in (getattr(v, "modified_ai_event_guids", None) or ())}
+            has_partial_prev = bool(
+                v.is_modified
+                and getattr(v, "surgical_mode", False)
+                and (mod_p_prev or mod_ai_prev)
+            )
+            active_statuses = ("active_verified", "likely_active")
+            active_p = {
+                ev.guid_str.lower()
+                for ev in v.player_engine_variants
+                if ev.status in active_statuses
+            }
+            active_ai = {
+                ev.guid_str.lower()
+                for ev in v.ai_engine_variants
+                if ev.status in active_statuses
+            }
+            if has_partial_prev:
+                unmod_p = {
+                    ev.guid_str.lower()
+                    for ev in v.player_engine_variants
+                    if ev.guid_str.lower() not in mod_p_prev and ev.status != "legacy"
+                }
+                if not unmod_p:
+                    unmod_p = {ev.guid_str.lower() for ev in v.player_engine_variants if ev.guid_str.lower() not in mod_p_prev}
+                unmod_ai = {
+                    ev.guid_str.lower()
+                    for ev in v.ai_engine_variants
+                    if ev.guid_str.lower() not in mod_ai_prev and ev.status != "legacy"
+                }
+                if not unmod_ai:
+                    unmod_ai = {ev.guid_str.lower() for ev in v.ai_engine_variants if ev.guid_str.lower() not in mod_ai_prev}
+                self.vanilla_selected_player_ev_guids = VanillaVehicleManager.expand_evib_parent_guids(
+                    v.player_engine_variants,
+                    unmod_p if unmod_p else (active_p or {ev.guid_str.lower() for ev in v.player_engine_variants}),
+                )
+                self.vanilla_selected_ai_ev_guids = VanillaVehicleManager.expand_evib_parent_guids(
+                    v.ai_engine_variants,
+                    unmod_ai if unmod_ai else (active_ai or {ev.guid_str.lower() for ev in v.ai_engine_variants}),
+                )
+                self.vanilla_layer_on_modified_var.set(True)
+            else:
+                self.vanilla_selected_player_ev_guids = VanillaVehicleManager.expand_evib_parent_guids(
+                    v.player_engine_variants,
+                    active_p if active_p else {ev.guid_str.lower() for ev in v.player_engine_variants},
+                )
+                self.vanilla_selected_ai_ev_guids = VanillaVehicleManager.expand_evib_parent_guids(
+                    v.ai_engine_variants,
+                    active_ai if active_ai else {ev.guid_str.lower() for ev in v.ai_engine_variants},
+                )
+                self.vanilla_layer_on_modified_var.set(bool(v.is_modified and getattr(v, "surgical_mode", False)))
 
         p_int_all = [ev for ev in v.player_engine_variants if ev.role == "EngineInt"]
         p_ext_all = [ev for ev in v.player_engine_variants if ev.role == "EngineExt"]
         ai_all = list(v.ai_engine_variants)
-        self.vanilla_event_target_badge_var.set(
-            f"⚡ Multi-event bank ({len(p_int_all)} Interior, {len(p_ext_all)} Exterior, {len(ai_all)} AI) "
-            "— Surgical EVIB Proxy active"
-        )
+        all_vars = list(v.player_engine_variants) + ai_all
+        v_groups = list(getattr(v, "event_vehicle_groups", None) or ())
+        n_legacy = sum(1 for ev in all_vars if ev.status == "legacy")
+        n_active = sum(1 for ev in all_vars if ev.status in ("active_verified", "likely_active"))
+        ver_tag = " [.csdbin verified]" if getattr(v, "csdbin_verified_events", False) else ""
+
+        if len(v_groups) >= 2:
+            cars_preview = ", ".join(v_groups[:3]) + (f" +{len(v_groups) - 3} more" if len(v_groups) > 3 else "")
+            self.vanilla_event_target_badge_var.set(
+                f"⚡ Shared multi-car bank ({len(v_groups)} cars: {cars_preview}) "
+                f"— Surgical EVIB Proxy active{ver_tag}"
+            )
+        elif n_legacy > 0:
+            self.vanilla_event_target_badge_var.set(
+                f"⚡ Multi-event bank (1 car + {n_legacy} legacy/unused event{'s' if n_legacy != 1 else ''}; "
+                f"{n_active} active) — Surgical EVIB Proxy active{ver_tag}"
+            )
+        else:
+            self.vanilla_event_target_badge_var.set(
+                f"⚡ Multi-event bank ({len(p_int_all)} Interior, {len(p_ext_all)} Exterior, {len(ai_all)} AI) "
+                f"— Surgical EVIB Proxy active{ver_tag}"
+            )
         mode = self.vanilla_event_target_mode_var.get()
         if hasattr(self, "btn_choose_vanilla_events"):
             self.btn_choose_vanilla_events.config(state=("normal" if mode == "specific" else "disabled"))
+        if hasattr(self, "chk_vanilla_layer_on_modified"):
+            if v.is_modified and mode == "specific":
+                if not self.chk_vanilla_layer_on_modified.winfo_manager():
+                    self.chk_vanilla_layer_on_modified.pack(anchor="w", pady=(6, 0))
+            else:
+                if self.chk_vanilla_layer_on_modified.winfo_manager():
+                    self.chk_vanilla_layer_on_modified.pack_forget()
 
         scope = self.vanilla_audio_scope_var.get()
         if mode == "specific":
             sel_int = sum(1 for ev in p_int_all if ev.guid_str.lower() in self.vanilla_selected_player_ev_guids)
             sel_ext = sum(1 for ev in p_ext_all if ev.guid_str.lower() in self.vanilla_selected_player_ev_guids)
             sel_ai = sum(1 for ev in ai_all if ev.guid_str.lower() in self.vanilla_selected_ai_ev_guids)
-            layer_txt = " | Layering on modified bank" if (v.is_modified and self.vanilla_layer_on_modified_var.get()) else ""
             self.vanilla_event_target_summary_var.set(
-                f"Selected: {sel_int}/{len(p_int_all)} Interior, {sel_ext}/{len(p_ext_all)} Exterior, "
-                f"{sel_ai}/{len(ai_all)} AI (unchecked events stay untouched){layer_txt}"
+                f"Selected: {sel_int}/{len(p_int_all)} Interior + {sel_ext}/{len(p_ext_all)} Exterior + {sel_ai}/{len(ai_all)} AI events"
             )
         else:
             if scope == "interior":
-                self.vanilla_event_target_summary_var.set(
-                    f"Target: All {len(p_int_all)} Interior events via 1 shared AC graph + EVIB proxies (Exterior & AI stay vanilla)."
-                )
+                self.vanilla_event_target_summary_var.set(f"Target: All {len(p_int_all)} Interior events")
             elif scope == "exterior":
                 self.vanilla_event_target_summary_var.set(
-                    f"Target: All {len(p_ext_all)} Exterior + {len(ai_all)} AI events via 1 shared AC graph + EVIB proxies (Interior stays vanilla)."
+                    f"Target: All {len(p_ext_all)} Exterior + {len(ai_all)} AI events"
                 )
             else:
                 self.vanilla_event_target_summary_var.set(
-                    f"Target: All {len(p_int_all)} Interior + {len(p_ext_all)} Exterior + {len(ai_all)} AI events "
-                    "(1 shared AC graph + EVIB proxies; native starters preserved)."
+                    f"Target: All {len(p_int_all)} Interior + {len(p_ext_all)} Exterior + {len(ai_all)} AI events"
                 )
         self._set_vanilla_multi_event_visible(True)
 
@@ -1671,167 +1799,396 @@ class SoundPorterApp(tk.Tk):
         self._refresh_vanilla_multi_event_ui(reset_selection=False)
 
     def cmd_open_vanilla_event_picker(self) -> None:
-        """Abre un diálogo interactivo para seleccionar qué eventos/autos específicos reemplazar dentro del .bank."""
+        """Diálogo compacto para seleccionar eventos objetivo del .bank y audicionar ▶."""
         veh = self.vanilla_selected_vehicle
         if veh is None:
-            messagebox.showwarning("No Vehicle Selected", "Please select a vanilla vehicle first.")
+            messagebox.showwarning("Warning", "Select a vehicle first.")
             return
         self.vanilla_mgr.load_vehicle_events_info(veh)
         if not veh.player_engine_variants and not veh.ai_engine_variants:
-            messagebox.showinfo(
-                "No Engine Events Found",
-                "This vehicle bank does not expose selectable engine event variants.",
-            )
+            messagebox.showinfo("Info", "No selectable engine events found.")
             return
 
         self.vanilla_event_target_mode_var.set("specific")
         dlg = tk.Toplevel(self)
-        dlg.title(f"Select Target Events — {veh.display_name}")
+        dlg.title(f"Select Events — {veh.display_name}")
         dlg.configure(bg=BG_DARK)
         dlg.transient(self)
         dlg.grab_set()
-        dlg.geometry("760x580")
-        dlg.minsize(640, 440)
+        dlg.geometry("860x620")
+        dlg.minsize(700, 480)
 
+        def _btn(parent: tk.Widget, text: str, cmd: Any, primary: bool = False, width: int | None = None, state: str = "normal") -> tk.Button:
+            kw: dict[str, Any] = {
+                "text": text,
+                "command": cmd,
+                "bg": (ACCENT_BLUE if primary else BG_CARD),
+                "fg": ("#ffffff" if primary else FG_TEXT),
+                "activebackground": (ACCENT_BLUE_HOVER if primary else "#25344d"),
+                "activeforeground": "#ffffff",
+                "font": ("Segoe UI", 10, "bold" if primary else "normal"),
+                "bd": 1,
+                "relief": "solid",
+                "cursor": "hand2",
+                "padx": 10,
+                "pady": 3,
+                "state": state,
+            }
+            if width is not None:
+                kw["width"] = width
+            return tk.Button(parent, **kw)
+
+        # Cabecera principal (acorde a las ventanas principales)
         hdr = tk.Frame(dlg, bg="#080c13", padx=18, pady=12)
         hdr.pack(fill="x")
         tk.Label(
             hdr,
-            text=f"Select Target Events in '{veh.bank_path.name}'",
+            text="Select Target Events",
             bg="#080c13",
             fg="#ffffff",
-            font=("Segoe UI", 14, "bold"),
-        ).pack(anchor="w")
+            font=("Segoe UI", 16, "bold"),
+        ).pack(side="left")
         tk.Label(
             hdr,
-            text="Check only the cars/events you want to replace. Unchecked events stay 100% untouched.",
+            text=veh.bank_path.name,
             bg="#080c13",
             fg=FG_MUTED,
             font=("Segoe UI", 10),
-        ).pack(anchor="w", pady=(2, 0))
-
-        bar = tk.Frame(dlg, bg=BG_DARK, padx=16, pady=10)
-        bar.pack(fill="x")
-        tk.Label(bar, text="Filter:", bg=BG_DARK, fg=FG_TEXT, font=("Segoe UI", 10, "bold")).pack(side="left", padx=(0, 8))
-        filter_var = tk.StringVar(value="")
-        filter_ent = ttk.Entry(bar, textvariable=filter_var, width=32)
-        filter_ent.pack(side="left", padx=(0, 12))
+        ).pack(side="right")
 
         p_vars: dict[str, tuple[VanillaEventVariant, tk.BooleanVar]] = {}
         ai_vars: dict[str, tuple[VanillaEventVariant, tk.BooleanVar]] = {}
+        preview_bank_cache: dict[str, FmodBank] = {}
+        playing_state: dict[str, Any] = {"guid": None, "btn": None}
+        picker_status_var = tk.StringVar(value="")
+        hide_legacy_var = tk.BooleanVar(value=False)
+        filter_var = tk.StringVar(value="")
+        car_pick_var = tk.StringVar(value="All cars")
+
+        prev_p = set(self.vanilla_selected_player_ev_guids)
+        prev_ai = set(self.vanilla_selected_ai_ev_guids)
         for ev in veh.player_engine_variants:
             gl = ev.guid_str.lower()
-            init_v = (gl in self.vanilla_selected_player_ev_guids) if self.vanilla_selected_player_ev_guids else True
+            init_v = (gl in prev_p) if prev_p else (ev.status in ("active_verified", "likely_active"))
             p_vars[gl] = (ev, tk.BooleanVar(value=init_v))
         for ev in veh.ai_engine_variants:
             gl = ev.guid_str.lower()
-            init_v = (gl in self.vanilla_selected_ai_ev_guids) if self.vanilla_selected_ai_ev_guids else True
+            init_v = (gl in prev_ai) if prev_ai else (ev.status in ("active_verified", "likely_active"))
             ai_vars[gl] = (ev, tk.BooleanVar(value=init_v))
+        if not any(bv.get() for _, bv in p_vars.values()) and p_vars:
+            for _, bv in p_vars.values():
+                bv.set(True)
 
-        # Contenedor desplazable de checkboxes
+        # Barra de filtro y selección rápida
+        bar1 = tk.Frame(dlg, bg=BG_DARK, padx=16)
+        bar1.pack(fill="x", pady=(10, 6))
+        tk.Label(bar1, text="Filter:", bg=BG_DARK, fg=FG_TEXT, font=("Segoe UI", 10)).pack(side="left", padx=(0, 6))
+        filter_ent = ttk.Entry(bar1, textvariable=filter_var, width=26)
+        filter_ent.pack(side="left", padx=(0, 14))
+
+        tk.Label(bar1, text="Car:", bg=BG_DARK, fg=FG_TEXT, font=("Segoe UI", 10)).pack(side="left", padx=(0, 6))
+        vgroups = list(veh.event_vehicle_groups or ())
+        combo_vals = ["All cars", "Active only"] + vgroups
+        car_combo = ttk.Combobox(bar1, textvariable=car_pick_var, values=combo_vals, state="readonly", width=28)
+        car_combo.pack(side="left")
+
+        all_ev = list(veh.player_engine_variants) + list(veh.ai_engine_variants)
+        n_leg = sum(1 for e in all_ev if e.status == "legacy")
+        chk_hide_legacy = tk.Checkbutton(
+            bar1,
+            text=f"Hide legacy ({n_leg})",
+            variable=hide_legacy_var,
+            bg=BG_DARK,
+            fg=FG_MUTED,
+            activebackground=BG_DARK,
+            activeforeground="#ffffff",
+            selectcolor=BG_INPUT,
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        )
+        chk_hide_legacy.pack(side="right")
+
+        bar2 = tk.Frame(dlg, bg=BG_DARK, padx=16)
+        bar2.pack(fill="x", pady=(0, 8))
+
+        # Lista desplazable
         list_outer = tk.Frame(dlg, bg=BG_DARK, padx=16)
         list_outer.pack(fill="both", expand=True)
-        canvas = tk.Canvas(list_outer, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER_COLOR)
+        canvas = tk.Canvas(list_outer, bg=BG_PANEL, highlightthickness=1, highlightbackground=BORDER_COLOR)
         vsb = ttk.Scrollbar(list_outer, orient="vertical", command=canvas.yview)
-        inner = tk.Frame(canvas, bg=BG_CARD, padx=12, pady=10)
+        inner = tk.Frame(canvas, bg=BG_PANEL, padx=10, pady=8)
         inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
         canvas.configure(yscrollcommand=vsb.set)
         canvas.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
 
-        def _on_inner_cfg(_e=None) -> None:
-            canvas.configure(scrollregion=canvas.bbox("all"))
+        inner.bind("<Configure>", lambda _e=None: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(inner_id, width=e.width))
 
-        def _on_canvas_cfg(e) -> None:
-            canvas.itemconfigure(inner_id, width=e.width)
+        def _on_mousewheel(e) -> None:
+            try:
+                if e.delta:
+                    canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+            except Exception:
+                pass
 
-        inner.bind("<Configure>", _on_inner_cfg)
-        canvas.bind("<Configure>", _on_canvas_cfg)
+        dlg.bind("<MouseWheel>", _on_mousewheel)
 
         scope_now = self.vanilla_audio_scope_var.get()
         visible_vars: list[tk.BooleanVar] = []
+        mod_p_set = {g.lower() for g in (getattr(veh, "modified_player_event_guids", None) or ())}
+        mod_ai_set = {g.lower() for g in (getattr(veh, "modified_ai_event_guids", None) or ())}
+
+        def _update_selection_status(note: str = "") -> None:
+            n_p = sum(1 for _, bv in p_vars.values() if bv.get())
+            n_ai = sum(1 for _, bv in ai_vars.values() if bv.get())
+            base = f"Selected: {n_p}/{len(p_vars)} Player, {n_ai}/{len(ai_vars)} AI"
+            picker_status_var.set(f"{base}  •  {note}" if note else base)
+
+        def _stop_picker_audio(clear_status: bool = True) -> None:
+            self.stop_audio_preview()
+            prev_btn = playing_state.get("btn")
+            if prev_btn is not None:
+                try:
+                    prev_btn.config(text="▶", bg=BG_CARD, fg=FG_TEXT)
+                except Exception:
+                    pass
+            playing_state["guid"] = None
+            playing_state["btn"] = None
+            btn_stop_audio.config(state="disabled")
+            if clear_status:
+                _update_selection_status()
+
+        def _audition_event(ev: VanillaEventVariant, play_btn: tk.Button) -> None:
+            gl = ev.guid_str.lower()
+            if playing_state.get("guid") == gl:
+                _stop_picker_audio(clear_status=True)
+                return
+            _stop_picker_audio(clear_status=False)
+            try:
+                res = self.vanilla_mgr.decode_event_preview_wav(veh, ev, max_seconds=2.6, bank_cache=preview_bank_cache)
+            except Exception:
+                _update_selection_status("Preview unavailable")
+                return
+            if res is None:
+                _update_selection_status("No audio sample available")
+                return
+            wav_bytes, slot_name = res
+            self.play_wav_bytes_async(wav_bytes, f"{ev.short_name} ({slot_name})")
+            playing_state["guid"] = gl
+            playing_state["btn"] = play_btn
+            try:
+                play_btn.config(text="■", bg=ACCENT_BLUE, fg="#ffffff")
+            except Exception:
+                pass
+            btn_stop_audio.config(state="normal")
+            _update_selection_status(f"Playing: {ev.short_name}")
+
+        def _on_toggle_variant(ev: VanillaEventVariant, bvar: tk.BooleanVar) -> None:
+            if bvar.get() and ev.evib_parent_guids:
+                vmap = p_vars if ev.bank_kind == "player" else ai_vars
+                for pg in ev.evib_parent_guids:
+                    pgl = pg.lower()
+                    if pgl in vmap and not vmap[pgl][1].get():
+                        vmap[pgl][1].set(True)
+            _update_selection_status()
+
+        status_badge_style: dict[str, tuple[str, str, str]] = {
+            "active_verified": ("Active", BG_CARD, ACCENT_GREEN),
+            "likely_active": ("Active", BG_CARD, "#60a5fa"),
+            "candidate": ("Candidate", BG_CARD, ACCENT_AMBER),
+            "sub_event": ("Sub-event", BG_CARD, "#c084fc"),
+            "legacy": ("Legacy", BG_DARK, FG_MUTED),
+        }
 
         def _render_list(*_args) -> None:
             for ch in inner.winfo_children():
                 ch.destroy()
             visible_vars.clear()
+            playing_state["btn"] = None
             q = filter_var.get().strip().lower()
+            hide_leg = bool(hide_legacy_var.get())
 
             sections = [
-                (
-                    "Player — Interior Engine Events (EngineInt)"
-                    + ("  [skipped in Exterior-only mode]" if scope_now == "exterior" else ""),
-                    [v for v in p_vars.values() if v[0].role == "EngineInt"],
-                ),
-                (
-                    "Player — Exterior Engine Events (EngineExt)"
-                    + ("  [skipped in Interior-only mode]" if scope_now == "interior" else ""),
-                    [v for v in p_vars.values() if v[0].role == "EngineExt"],
-                ),
-                (
-                    "AI & TV Replay Engine Events (_AI.bank)"
-                    + ("  [skipped in Interior-only mode]" if scope_now == "interior" else ""),
-                    list(ai_vars.values()),
-                ),
+                ("Player — Interior" + (" (skipped)" if scope_now == "exterior" else ""), [v for v in p_vars.values() if v[0].role == "EngineInt"]),
+                ("Player — Exterior" + (" (skipped)" if scope_now == "interior" else ""), [v for v in p_vars.values() if v[0].role == "EngineExt"]),
+                ("AI / Replay" + (" (skipped)" if scope_now == "interior" else ""), list(ai_vars.values())),
             ]
+            shown_any = False
             for sec_title, items in sections:
-                matched = [
-                    (ev, bvar)
-                    for ev, bvar in items
-                    if not q or q in ev.short_name.lower() or q in ev.path.lower() or q in ev.role.lower()
-                ]
+                matched: list[tuple[VanillaEventVariant, tk.BooleanVar]] = []
+                for ev, bvar in items:
+                    if hide_leg and ev.status == "legacy":
+                        continue
+                    if q:
+                        hay = " ".join((ev.short_name, ev.path, ev.role, ev.vehicle_group, ev.status)).lower()
+                        if q not in hay:
+                            continue
+                    matched.append((ev, bvar))
                 if not matched:
                     continue
+                shown_any = True
                 tk.Label(
                     inner,
                     text=sec_title,
-                    bg=BG_CARD,
-                    fg="#38bdf8",
+                    bg=BG_PANEL,
+                    fg=FG_TEXT,
                     font=("Segoe UI", 10, "bold"),
                     anchor="w",
                 ).pack(fill="x", pady=(8, 4))
+
                 for ev, bvar in matched:
                     visible_vars.append(bvar)
-                    lbl = f"{ev.short_name}   [{ev.role}]"
-                    tk.Checkbutton(
+                    gl = ev.guid_str.lower()
+                    is_prev_mod = (gl in mod_p_set) if ev.bank_kind == "player" else (gl in mod_ai_set)
+                    is_leg = ev.status == "legacy"
+                    row_bg = BG_CARD if not is_leg else BG_DARK
+
+                    row = tk.Frame(
                         inner,
-                        text=lbl,
+                        bg=row_bg,
+                        padx=8,
+                        pady=4,
+                        highlightthickness=1,
+                        highlightbackground=BORDER_COLOR,
+                    )
+                    row.pack(fill="x", pady=2)
+
+                    mod_tag = "  [Modified]" if is_prev_mod else ""
+                    chk_fg = ACCENT_AMBER if is_prev_mod else (FG_MUTED if is_leg else FG_TEXT)
+                    tk.Checkbutton(
+                        row,
+                        text=f"{ev.short_name}{mod_tag}",
                         variable=bvar,
-                        bg=BG_CARD,
-                        fg=FG_TEXT,
-                        activebackground=BG_CARD,
+                        command=lambda e_=ev, b_=bvar: _on_toggle_variant(e_, b_),
+                        bg=row_bg,
+                        fg=chk_fg,
+                        activebackground=row_bg,
                         activeforeground="#ffffff",
                         selectcolor=BG_INPUT,
                         font=("Consolas", 10),
                         anchor="w",
                         cursor="hand2",
-                    ).pack(fill="x", padx=(10, 0), pady=1)
+                    ).pack(side="left")
+
+                    b_txt, b_bg, b_fg = status_badge_style.get(ev.status, ("Active", BG_CARD, "#60a5fa"))
+                    tk.Label(
+                        row,
+                        text=b_txt,
+                        bg=b_bg,
+                        fg=b_fg,
+                        font=("Segoe UI", 8, "bold"),
+                        padx=6,
+                        pady=1,
+                    ).pack(side="left", padx=(8, 6))
+
+                    if ev.vehicle_group:
+                        tk.Label(
+                            row,
+                            text=ev.vehicle_group,
+                            bg=row_bg,
+                            fg=FG_MUTED,
+                            font=("Segoe UI", 9),
+                        ).pack(side="left", padx=(2, 6))
+
+                    if ev.preview_slot_index is not None:
+                        is_playing_now = playing_state.get("guid") == gl
+                        p_btn = tk.Button(
+                            row,
+                            text=("■" if is_playing_now else "▶"),
+                            bg=(ACCENT_BLUE if is_playing_now else BG_PANEL),
+                            fg=("#ffffff" if is_playing_now else FG_TEXT),
+                            activebackground=ACCENT_BLUE_HOVER,
+                            activeforeground="#ffffff",
+                            font=("Segoe UI", 9),
+                            bd=1,
+                            relief="solid",
+                            cursor="hand2",
+                            width=3,
+                            pady=0,
+                        )
+                        p_btn.config(command=lambda e_=ev, btn_=p_btn: _audition_event(e_, btn_))
+                        p_btn.pack(side="right")
+                        if is_playing_now:
+                            playing_state["btn"] = p_btn
+
+            if not shown_any:
+                tk.Label(
+                    inner,
+                    text="No matching events.",
+                    bg=BG_PANEL,
+                    fg=FG_MUTED,
+                    font=("Segoe UI", 10),
+                    pady=16,
+                ).pack()
 
         def _set_all(val: bool) -> None:
             for _, bv in list(p_vars.values()) + list(ai_vars.values()):
                 bv.set(val)
+            _update_selection_status()
 
         def _set_visible(val: bool) -> None:
             for bv in visible_vars:
                 bv.set(val)
+            _update_selection_status()
 
-        ttk.Button(bar, text="Select All", command=lambda: _set_all(True)).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="Select Filtered", command=lambda: _set_visible(True)).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="Clear All", command=lambda: _set_all(False)).pack(side="left")
+        def _select_active() -> None:
+            act_p = {gl for gl, (ev, _) in p_vars.items() if ev.status in ("active_verified", "likely_active")}
+            act_ai = {gl for gl, (ev, _) in ai_vars.items() if ev.status in ("active_verified", "likely_active")}
+            act_p = VanillaVehicleManager.expand_evib_parent_guids(veh.player_engine_variants, act_p)
+            act_ai = VanillaVehicleManager.expand_evib_parent_guids(veh.ai_engine_variants, act_ai)
+            for gl, (_, bv) in p_vars.items():
+                bv.set(gl in act_p)
+            for gl, (_, bv) in ai_vars.items():
+                bv.set(gl in act_ai)
+            _update_selection_status()
+
+        def _select_unmodified() -> None:
+            for gl, (ev, bv) in p_vars.items():
+                bv.set(gl not in mod_p_set and ev.status != "legacy")
+            for gl, (ev, bv) in ai_vars.items():
+                bv.set(gl not in mod_ai_set and ev.status != "legacy")
+            _update_selection_status()
+
+        def _on_car_combo_selected(_e=None) -> None:
+            choice = car_pick_var.get()
+            if not choice or choice == "All cars":
+                return
+            if choice == "Active only":
+                _select_active()
+                return
+            sel_p_g, sel_ai_g = VanillaVehicleManager.select_variant_guids_for_vehicle_group(veh, choice)
+            for gl, (_, bv) in p_vars.items():
+                bv.set(gl in sel_p_g)
+            for gl, (_, bv) in ai_vars.items():
+                bv.set(gl in sel_ai_g)
+            _update_selection_status()
+
+        _btn(bar2, "Active", _select_active).pack(side="left", padx=(0, 6))
+        _btn(bar2, "All", lambda: _set_all(True)).pack(side="left", padx=(0, 6))
+        _btn(bar2, "Filtered", lambda: _set_visible(True)).pack(side="left", padx=(0, 6))
+        if veh.is_modified and (mod_p_set or mod_ai_set):
+            _btn(bar2, "Unmodified", _select_unmodified).pack(side="left", padx=(0, 6))
+        _btn(bar2, "Clear", lambda: _set_all(False)).pack(side="left", padx=(0, 10))
+        btn_stop_audio = _btn(bar2, "■ Stop", lambda: _stop_picker_audio(clear_status=True), state="disabled")
+        btn_stop_audio.pack(side="left")
+
+        chk_hide_legacy.config(command=_render_list)
+        car_combo.bind("<<ComboboxSelected>>", _on_car_combo_selected)
         filter_var.trace_add("write", _render_list)
         _render_list()
+        _update_selection_status()
 
-        # Opción de apilado multi-auto si el banco ya está modificado
         layer_var = tk.BooleanVar(value=self.vanilla_layer_on_modified_var.get())
         if veh.is_modified:
-            layer_fr = tk.Frame(dlg, bg=BG_DARK, padx=16, pady=(8, 0))
-            layer_fr.pack(fill="x")
+            layer_fr = tk.Frame(dlg, bg=BG_DARK, padx=16)
+            layer_fr.pack(fill="x", pady=(8, 0))
             tk.Checkbutton(
                 layer_fr,
-                text="Preserve previously injected custom events in this bank (layer another car's sound on top)",
+                text="Keep existing custom events in this bank",
                 variable=layer_var,
                 bg=BG_DARK,
-                fg="#fbbf24",
+                fg=ACCENT_AMBER,
                 activebackground=BG_DARK,
                 activeforeground="#fde68a",
                 selectcolor=BG_INPUT,
@@ -1842,54 +2199,237 @@ class SoundPorterApp(tk.Tk):
 
         foot = tk.Frame(dlg, bg=BG_DARK, padx=16, pady=12)
         foot.pack(fill="x")
+        tk.Label(
+            foot,
+            textvariable=picker_status_var,
+            bg=BG_DARK,
+            fg=FG_MUTED,
+            font=("Segoe UI", 9),
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+
+        def _close_dialog() -> None:
+            _stop_picker_audio(clear_status=False)
+            try:
+                dlg.unbind("<MouseWheel>")
+            except Exception:
+                pass
+            dlg.destroy()
 
         def _confirm() -> None:
             sel_p = {gl for gl, (_, bv) in p_vars.items() if bv.get()}
             sel_ai = {gl for gl, (_, bv) in ai_vars.items() if bv.get()}
             if not sel_p and not sel_ai:
-                messagebox.showwarning(
-                    "No Events Selected",
-                    "Please select at least one target event, or click Cancel.",
-                    parent=dlg,
-                )
+                messagebox.showwarning("Warning", "Select at least one event.", parent=dlg)
                 return
+            sel_p = VanillaVehicleManager.expand_evib_parent_guids(veh.player_engine_variants, sel_p)
+            sel_ai = VanillaVehicleManager.expand_evib_parent_guids(veh.ai_engine_variants, sel_ai)
             self.vanilla_selected_player_ev_guids = sel_p
             self.vanilla_selected_ai_ev_guids = sel_ai
             self.vanilla_layer_on_modified_var.set(bool(layer_var.get()) if veh.is_modified else False)
-            dlg.destroy()
+            _close_dialog()
             self._refresh_vanilla_multi_event_ui(reset_selection=False)
 
-        tk.Button(
-            foot,
-            text="Confirm Selection",
-            command=_confirm,
-            bg=ACCENT_BLUE,
-            fg="#ffffff",
-            activebackground="#2563eb",
-            activeforeground="#ffffff",
-            font=("Segoe UI", 11, "bold"),
-            bd=1,
-            relief="solid",
-            cursor="hand2",
-            padx=18,
-            pady=5,
-        ).pack(side="right")
-        tk.Button(
-            foot,
-            text="Cancel",
-            command=dlg.destroy,
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            activebackground="#25344d",
-            activeforeground="#ffffff",
-            font=("Segoe UI", 11),
-            bd=1,
-            relief="solid",
-            cursor="hand2",
-            padx=14,
-            pady=5,
-        ).pack(side="right", padx=(0, 10))
+        dlg.protocol("WM_DELETE_WINDOW", _close_dialog)
+        _btn(foot, "Confirm", _confirm, primary=True).pack(side="right")
+        _btn(foot, "Cancel", _close_dialog).pack(side="right", padx=(0, 8))
         filter_ent.focus_set()
+        self._last_vanilla_event_picker_dlg = dlg
+
+    @staticmethod
+    def _build_desktop_mod_zip_path(veh: VanillaVehicle, audio_scope: str = "full") -> Path:
+        desktop = Path.home() / "Desktop"
+        if not desktop.is_dir():
+            desktop = Path.home()
+        safe_car = re.sub(r"[^A-Za-z0-9._-]+", "_", (veh.car_name or veh.bank_path.stem)).strip("._") or "AMS2_Vehicle"
+        scope_sfx = f"_{audio_scope}" if audio_scope in ("interior", "exterior") else ""
+        return desktop / f"AMS2_SoundMod_{safe_car}{scope_sfx}.zip"
+
+    def cmd_open_vanilla_mod_zip_dialog(self, zip_output_path: Path | None = None) -> None:
+        """Exporta directamente un sonido vanilla como .zip CM-ready en el Escritorio (sin diálogo)."""
+        self._enforce_locked_export_options()
+        veh = self.vanilla_selected_vehicle
+        if veh is None:
+            messagebox.showwarning("Warning", "Select a vehicle first.")
+            return
+
+        audio_scope = self.vanilla_audio_scope_var.get()
+        if audio_scope not in ("full", "interior", "exterior"):
+            audio_scope = "full"
+
+        if self.is_direct_ac_mode:
+            if not self.source_lib or not self.source_lib.fmod_bank:
+                messagebox.showwarning("Warning", "Select a source .bank file first.")
+                return
+            ac_roles = {ev.role for ev in self.source_lib.fmod_bank.events}
+            ac_paths_l = " ".join((ev.path or "").lower() for ev in self.source_lib.fmod_bank.events)
+            if audio_scope == "interior" and "EngineInt" not in ac_roles and "_int" not in ac_paths_l and "cockpit" not in ac_paths_l:
+                messagebox.showwarning("Warning", "Source .bank has no interior engine audio.")
+                return
+            if audio_scope == "exterior" and "EngineExt" not in ac_roles and "_ext" not in ac_paths_l and "exterior" not in ac_paths_l:
+                messagebox.showwarning("Warning", "Source .bank has no exterior engine audio.")
+                return
+
+        self.vanilla_mgr.load_vehicle_events_info(veh)
+        ev_mode = self.vanilla_event_target_mode_var.get()
+        if ev_mode not in ("all", "specific"):
+            ev_mode = "all"
+        sel_p = set(self.vanilla_selected_player_ev_guids) if ev_mode == "specific" else set()
+        sel_ai = set(self.vanilla_selected_ai_ev_guids) if ev_mode == "specific" else set()
+        if ev_mode == "specific" and not sel_p and not sel_ai:
+            messagebox.showwarning("Warning", "Select at least one target event.")
+            return
+
+        out_zip = Path(zip_output_path) if zip_output_path is not None else self._build_desktop_mod_zip_path(veh, audio_scope)
+        self._run_export_vanilla_bank_mod_zip(
+            veh=veh,
+            zip_output_path=out_zip,
+            audio_scope=audio_scope,
+            event_target_mode=ev_mode,
+            selected_player_event_guids=sel_p,
+            selected_ai_event_guids=sel_ai,
+            open_folder_after=False,
+        )
+
+    def _run_export_vanilla_bank_mod_zip(
+        self,
+        veh: VanillaVehicle,
+        zip_output_path: Path,
+        audio_scope: str = "full",
+        event_target_mode: str = "all",
+        selected_player_event_guids: set[str] | None = None,
+        selected_ai_event_guids: set[str] | None = None,
+        open_folder_after: bool = True,
+    ) -> None:
+        """Exporta el Mod .zip CM-Ready (Opción 1: Audio/AMS2/Vehicles/Sort/... sin Bootfiles)."""
+        self._set_import_buttons_state("disabled")
+        self.progress.start(12)
+        self.status_var.set(f"⏳ Exporting CM-Ready Mod .zip for '{veh.display_name}'...")
+        self._append_log("\n----------------------------------------------------------------------")
+        self._append_log(
+            f"Exportando Sound Mod CM-Ready (.zip sin Bootfiles) para '{veh.display_name}' [Scope: {audio_scope} | Events: {event_target_mode}]..."
+        )
+
+        sync_ai = self.vanilla_sync_ai_var.get()
+        mute_pops = self.vanilla_mute_pops_var.get()
+        invert_cone = self.invert_cone_var.get()
+        tcut_cfg = self._collect_throttle_cut_config()
+        sync_pitch = self.sync_pitch_var.get()
+        codec_mode = FSB5_MODE_PCM16 if self.codec_choice_var.get() == "PCM16" else FSB5_MODE_FADPCM
+        is_direct = self.is_direct_ac_mode
+        bands_snap = list(self.rpm_bands) if self.rpm_bands else None
+        ai_bands_snap = bands_snap
+        if mute_pops and ai_bands_snap:
+            ai_bands_snap = [
+                (
+                    RpmBandConfig(
+                        band_id=b.band_id, pml_guid=b.pml_guid, event_guid=b.event_guid,
+                        box_index=b.box_index, event_role=b.event_role, perspective=b.perspective,
+                        load_role=b.load_role, donor_slot_indices=list(b.donor_slot_indices),
+                        donor_label=b.donor_label, rpm_min=0.0, rpm_max=0.0, fade_in_end=0.0,
+                        fade_out_start=0.0, orig_rpm_min=b.orig_rpm_min, orig_rpm_max=b.orig_rpm_max,
+                        orig_fade_in_end=b.orig_fade_in_end, orig_fade_out_start=b.orig_fade_out_start,
+                        fade_in_curv_guid=b.fade_in_curv_guid, fade_out_curv_guid=b.fade_out_curv_guid,
+                        bus_rpm_cutoff=b.bus_rpm_cutoff, is_muted_bus=True, is_fill_layer=b.is_fill_layer,
+                    )
+                    if getattr(b, "load_role", "") in ("pops", "throttle_cut")
+                    else b
+                )
+                for b in ai_bands_snap
+            ]
+        ac_bank_snap = self.source_lib.fmod_bank if (is_direct and self.source_lib) else None
+        donor_snap = None if is_direct else self.donor_bank
+        maps_snap = list(self.mappings) if self.mappings else None
+        lib_snap = self.source_lib
+        ams2_root_snap = self.vanilla_mgr.ams2_root
+        bk_dir_snap = self.vanilla_mgr.backup_dir
+        sel_p_snap = set(selected_player_event_guids or ())
+        sel_ai_snap = set(selected_ai_event_guids or ())
+
+        def worker() -> None:
+            try:
+                self.vanilla_mgr.load_vehicle_events_info(veh)
+                summary = export_vanilla_bank_mod_zip(
+                    zip_output_path=zip_output_path,
+                    vehicle=veh,
+                    audio_scope=audio_scope,
+                    event_target_mode=event_target_mode,
+                    selected_player_event_guids=sel_p_snap,
+                    selected_ai_event_guids=sel_ai_snap,
+                    direct_ac_bank=ac_bank_snap,
+                    donor=donor_snap,
+                    mappings=maps_snap,
+                    library=lib_snap,
+                    ams2_root=ams2_root_snap,
+                    backup_dir=bk_dir_snap,
+                    rpm_bands=bands_snap,
+                    ai_rpm_bands=ai_bands_snap,
+                    throttle_cut=tcut_cfg,
+                    mute_pops=mute_pops,
+                    invert_spatial_cone=invert_cone,
+                    sync_autopitch=sync_pitch,
+                    output_codec_mode=codec_mode,
+                    build_ai_bank=sync_ai,
+                )
+                self.dispatch_to_ui(self._on_vanilla_bank_mod_zip_success, summary, open_folder_after)
+            except Exception as exc:
+                self.dispatch_to_ui(self._on_vanilla_mod_zip_error, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_vanilla_bank_mod_zip_success(self, summary: VanillaBankModZipSummary, open_folder_after: bool = False) -> None:
+        self.progress.stop()
+        self._set_import_buttons_state("normal")
+        size_mb = summary.zip_path.stat().st_size / (1024 * 1024)
+        self._append_log(f"✔ Mod .zip CM-Ready creado: {summary.zip_path} ({size_mb:.2f} MB)")
+        for ent in summary.zip_entries:
+            self._append_log(f"   • {ent}")
+        self.status_var.set(f"Exported: {summary.zip_path.name}")
+        messagebox.showinfo("Done", f"Exported to Desktop:\n{summary.zip_path.name}")
+
+    def _on_vanilla_mod_zip_error(self, err_msg: str) -> None:
+        self.progress.stop()
+        self._set_import_buttons_state("normal")
+        self._append_log(f"❌ MOD ZIP EXPORT ERROR: {err_msg}")
+        self.status_var.set("Export failed.")
+        messagebox.showerror("Error", err_msg)
+
+    def cmd_export_modified_vehicle_zip(
+        self,
+        veh: VanillaVehicle | None = None,
+        zip_output_path: Path | None = None,
+    ) -> None:
+        """Exporta un sonido vanilla ya modificado como .zip CM-ready directamente al Escritorio."""
+        if veh is None:
+            sel = self.modified_tree.selection() if hasattr(self, "modified_tree") else ()
+            if not sel or sel[0] == "__empty__":
+                messagebox.showwarning("Warning", "Select a modified vehicle first.")
+                return
+            veh = self.vanilla_mgr.get_vehicle_by_id(sel[0])
+        if veh is None or not veh.bank_path.is_file():
+            messagebox.showerror("Error", "Modified sound file not found.")
+            return
+
+        mod_scope = getattr(veh, "modified_scope", "full") or "full"
+        out_zip = Path(zip_output_path) if zip_output_path is not None else self._build_desktop_mod_zip_path(veh, mod_scope)
+        ams2_root_snap = self.vanilla_mgr.ams2_root
+
+        self._set_import_buttons_state("disabled")
+        self.progress.start(12)
+        self.status_var.set(f"Exporting {out_zip.name}...")
+
+        def worker() -> None:
+            try:
+                summary = export_modified_vanilla_to_mod_zip(
+                    zip_output_path=out_zip,
+                    vehicle=veh,
+                    ams2_root=ams2_root_snap,
+                )
+                self.dispatch_to_ui(self._on_vanilla_bank_mod_zip_success, summary, False)
+            except Exception as exc:
+                self.dispatch_to_ui(self._on_vanilla_mod_zip_error, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     @staticmethod
     def _format_audio_scope_label(scope: str, detailed: bool = False) -> str:
@@ -1970,17 +2510,11 @@ class SoundPorterApp(tk.Tk):
         if veh is None:
             sel = self.modified_tree.selection() if hasattr(self, "modified_tree") else ()
             if not sel or sel[0] == "__empty__":
-                messagebox.showwarning(
-                    "No Vehicle Selected",
-                    "Please select a modified vehicle from the list first.",
-                )
+                messagebox.showwarning("Warning", "Select a modified vehicle first.")
                 return
             veh = self.vanilla_mgr.get_vehicle_by_id(sel[0])
         if veh is None or not veh.bank_path.is_file():
-            messagebox.showerror(
-                "Sound File Missing",
-                "Could not locate the modified .bank file for the selected vehicle.",
-            )
+            messagebox.showerror("Error", "Modified sound file not found.")
             return
         try:
             self.stop_audio_preview()
@@ -2022,7 +2556,7 @@ class SoundPorterApp(tk.Tk):
         except Exception as exc:
             self._editing_modified_vanilla = False
             self._modified_edit_vehicle = None
-            messagebox.showerror("Error loading modified sound", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def cmd_cancel_modified_edit(self) -> None:
         self.stop_audio_preview()
@@ -2034,10 +2568,7 @@ class SoundPorterApp(tk.Tk):
         self.stop_audio_preview()
         veh = self._modified_edit_vehicle
         if veh is None or self.source_lib is None or self.source_lib.fmod_bank is None:
-            messagebox.showwarning(
-                "No Modified Sound Loaded",
-                "Please select a modified vehicle first.",
-            )
+            messagebox.showwarning("Warning", "Select a modified vehicle first.")
             return
 
         self._set_import_buttons_state("disabled")
@@ -2125,7 +2656,6 @@ class SoundPorterApp(tk.Tk):
                             for g, p in master_str.items()
                             if p.startswith("event:/")
                         }
-                        sel_ai_saved = {g.lower() for g in (getattr(veh, "modified_ai_event_guids", None) or ())}
                         ai_vars = list(getattr(veh, "ai_engine_variants", ()) or ())
                         if not ai_vars:
                             for role_k, g_s in veh.ai_event_guids.items():
@@ -2136,37 +2666,69 @@ class SoundPorterApp(tk.Tk):
                                           else ("ai_engine_int" if "int" in role_k else "ai_engine_ext"))
                                 )
                                 ai_vars.append(VanillaEventVariant(g_s, p_s, p_s.split("/")[-1], base_r, "ai"))
-                        ai_int_t: list[bytes] = []
-                        ai_ext_t: list[bytes] = []
-                        ai_live_s: set[bytes] = set()
-                        for evv in ai_vars:
-                            if sel_ai_saved and evv.guid_str.lower() not in sel_ai_saved:
-                                continue
-                            gb = guid_str_to_bytes(evv.guid_str)
-                            if evv.role == "ai_engine_int":
-                                if mod_scope == "full":
-                                    ai_int_t.append(gb)
-                            else:
-                                ai_ext_t.append(gb)
-                                if evv.role == "ai_engine_live":
-                                    ai_live_s.add(gb)
 
-                        if ai_int_t or ai_ext_t:
+                        src_ev_guids_set = {ev.guid_bytes for ev in ai_src_bank.events}
+                        saved_layers = [
+                            dict(ly)
+                            for ly in (getattr(veh, "surgical_layers", None) or ())
+                            if isinstance(ly, dict)
+                        ]
+                        if not saved_layers:
+                            saved_layers = [
+                                {
+                                    "ai_guids": list(getattr(veh, "modified_ai_event_guids", None) or ()),
+                                    "ac_int_guid": str(getattr(veh, "surgical_ac_int_guid", "") or ""),
+                                    "ac_ext_guid": str(getattr(veh, "surgical_ac_ext_guid", "") or ""),
+                                    "scope": mod_scope,
+                                }
+                            ]
+
+                        orig_nat_ai_bank = FmodBank(nat_ai_p)
+                        orig_ai_panners = _extract_native_exterior_spatializers(nat_ai_p)
+                        cur_ai_bytes: bytes | None = None
+
+                        for l_idx, ly in enumerate(saved_layers):
+                            ly_scope = str(ly.get("scope") or mod_scope)
+                            if ly_scope == "interior":
+                                continue
+                            sel_ai_ly = {g.lower() for g in (ly.get("ai_guids") or ())}
+                            if not sel_ai_ly and len(saved_layers) > 1:
+                                continue
+                            ai_int_t: list[bytes] = []
+                            ai_ext_t: list[bytes] = []
+                            ai_live_s: set[bytes] = set()
+                            for evv in ai_vars:
+                                if sel_ai_ly and evv.guid_str.lower() not in sel_ai_ly:
+                                    continue
+                                gb = guid_str_to_bytes(evv.guid_str)
+                                if evv.role == "ai_engine_int":
+                                    if ly_scope == "full":
+                                        ai_int_t.append(gb)
+                                else:
+                                    ai_ext_t.append(gb)
+                                    if evv.role == "ai_engine_live":
+                                        ai_live_s.add(gb)
+
+                            if not ai_int_t and not ai_ext_t:
+                                continue
+
+                            exp_int_s = str(ly.get("ac_int_guid") or "")
+                            exp_ext_s = str(ly.get("ac_ext_guid") or "")
+                            exp_int_b = guid_str_to_bytes(exp_int_s) if exp_int_s else None
+                            exp_ext_b = guid_str_to_bytes(exp_ext_s) if exp_ext_s else None
+                            if exp_int_b is not None and exp_int_b not in src_ev_guids_set:
+                                exp_int_b = None
+                            if exp_ext_b is not None and exp_ext_b not in src_ev_guids_set:
+                                exp_ext_b = None
+                            if (exp_int_s or exp_ext_s) and exp_int_b is None and exp_ext_b is None:
+                                continue
+
                             tr_ai_1copy: dict[str, str] = {}
                             if ai_ext_t:
                                 tr_ai_1copy["ai_engine_ext"] = bytes_to_guid_str(ai_ext_t[0])
                             if ai_int_t:
                                 tr_ai_1copy["ai_engine_int"] = bytes_to_guid_str(ai_int_t[0])
-                            exp_int_b = (
-                                guid_str_to_bytes(veh.surgical_ac_int_guid)
-                                if getattr(veh, "surgical_ac_int_guid", "")
-                                else None
-                            )
-                            exp_ext_b = (
-                                guid_str_to_bytes(veh.surgical_ac_ext_guid)
-                                if getattr(veh, "surgical_ac_ext_guid", "")
-                                else None
-                            )
+
                             ai_res = build_direct_ported_bank_from_ac(
                                 ac_bank=ai_src_bank,
                                 mod_identifier=f"{veh.car_name}_AI",
@@ -2198,8 +2760,9 @@ class SoundPorterApp(tk.Tk):
                                 if "ai_engine_ext" in ai_res.role_to_event_guid
                                 else None
                             )
-                            ai_bytes, _ = graft_ac_into_native_bank_surgical(
-                                native_bank=FmodBank(nat_ai_p),
+                            host_ai_b = FmodBank(raw=cur_ai_bytes) if cur_ai_bytes is not None else orig_nat_ai_bank
+                            cur_ai_bytes, _ = graft_ac_into_native_bank_surgical(
+                                native_bank=host_ai_b,
                                 ported_ac_bank=FmodBank(raw=ai_res.bank_bytes),
                                 ac_int_event_guid=ac_ai_int_g,
                                 ac_ext_event_guid=ac_ai_ext_g,
@@ -2207,12 +2770,19 @@ class SoundPorterApp(tk.Tk):
                                 target_ext_guids=ai_ext_t,
                                 event_paths_map=pmap_ai_surg,
                                 is_ai_bank=True,
-                                native_panners=_extract_native_exterior_spatializers(nat_ai_p),
+                                native_panners=orig_ai_panners,
                                 default_prefer_throttle=bool(getattr(veh, "prefers_throttle_ai", False)),
                                 mod_identifier=f"{veh.car_name}_AI",
-                                seed_tag="surgical:edit:ai",
+                                seed_tag=f"surgical:edit:ai:{l_idx}",
                                 ai_live_guids=ai_live_s,
+                                original_native_bank=orig_nat_ai_bank,
                             )
+
+                        if cur_ai_bytes is not None:
+                            errs_ai_ed = verify_fmod_bank_integrity(cur_ai_bytes)
+                            if errs_ai_ed:
+                                raise RuntimeError(f"FMOD surgical AI bank edit validation failed: {errs_ai_ed[0]}")
+                            ai_bytes = cur_ai_bytes
                     else:
                         ai_res = build_direct_ported_bank_from_ac(
                             ac_bank=ai_src_bank,
@@ -2260,6 +2830,8 @@ class SoundPorterApp(tk.Tk):
                     modified_ai_event_guids=list(getattr(veh, "modified_ai_event_guids", ()) or ()),
                     surgical_ac_int_guid=str(getattr(veh, "surgical_ac_int_guid", "") or ""),
                     surgical_ac_ext_guid=str(getattr(veh, "surgical_ac_ext_guid", "") or ""),
+                    surgical_layers=list(getattr(veh, "surgical_layers", ()) or ()),
+                    preserve_existing_ai=bool(getattr(veh, "surgical_mode", False)),
                 )
                 if not ok:
                     raise RuntimeError(msg)
@@ -2295,14 +2867,7 @@ class SoundPorterApp(tk.Tk):
         self._populate_vanilla_vehicles_list(select_id=veh.vehicle_id)
         self.show_view("modified")
         ai_line = f"• AI / Replay bank: Updated ({ai_bytes:,} bytes)\n" if ai_bytes > 0 else ""
-        messagebox.showinfo(
-            "Modified Sound Updated!",
-            f"Your band changes have been injected into '{veh.display_name}'.\n\n"
-            f"• Player bank: {veh.bank_path.name} ({player_bytes:,} bytes)\n"
-            f"{ai_line}"
-            f"• Original Steam backup: Preserved intact\n\n"
-            f"The updated sound is ready to use in Automobilista 2.",
-        )
+        messagebox.showinfo("Done", "Changes applied successfully.")
 
     def cmd_open_vanilla_car_picker(self) -> None:
         """Abre un selector rápido con búsqueda para elegir el vehículo vanilla de AMS2."""
@@ -3457,7 +4022,7 @@ class SoundPorterApp(tk.Tk):
         if not keep_sim_anim:
             self._stop_sim_animation()
         if winsound is None:
-            messagebox.showinfo("Audio no disponible", "El módulo winsound no está disponible en este sistema.")
+            messagebox.showinfo("Info", "Audio playback is not available.")
             return
         try:
             winsound.PlaySound(None, winsound.SND_PURGE)
@@ -3475,7 +4040,7 @@ class SoundPorterApp(tk.Tk):
             )
             self.status_var.set(f"🔊 Reproduciendo: {label}")
         except Exception as exc:
-            messagebox.showerror("Error al reproducir audio", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def _stop_sim_animation(self) -> None:
         if self._sim_anim_after_id is not None:
@@ -3548,11 +4113,7 @@ class SoundPorterApp(tk.Tk):
                 self._pending_guids_path = None
             lib = SourceAudioLibrary.from_bank(path, guids_path=guids_path)
             if guids_path is not None and lib.matched_guids_count == 0:
-                messagebox.showwarning(
-                    "GUIDs.txt sin coincidencias",
-                    f"El archivo '{guids_path.name}' no contiene ningún GUID que coincida con los eventos o buses de '{path.name}'.\n\n"
-                    "Verifica que el GUIDs.txt corresponda exactamente a este banco de sonido.",
-                )
+                messagebox.showwarning("Warning", "No matching GUIDs found.")
             self.source_lib = lib
             self._selected_band_idx = None
             self._selected_donor_gidx = None
@@ -3606,7 +4167,7 @@ class SoundPorterApp(tk.Tk):
                 if self.donor_bank is not None:
                     self.cmd_auto_map()
         except Exception as exc:
-            messagebox.showerror("Error al cargar .bank de origen", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def cmd_load_wav_folder(self) -> None:
         d = filedialog.askdirectory(title="Seleccionar carpeta con archivos .wav")
@@ -3624,7 +4185,7 @@ class SoundPorterApp(tk.Tk):
             if self.donor_bank is not None:
                 self.cmd_auto_map()
         except Exception as exc:
-            messagebox.showerror("Error al cargar carpeta WAV", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def _refresh_source_tree(self) -> None:
         self.src_tree.delete(*self.src_tree.get_children())
@@ -3691,22 +4252,22 @@ class SoundPorterApp(tk.Tk):
             return
         sel = self.src_tree.selection()
         if not sel:
-            messagebox.showinfo("Seleccionar muestra", "Selecciona una muestra de la lista para escucharla.")
+            messagebox.showinfo("Info", "Select a sample first.")
             return
         idx = int(sel[0])
         item = self.source_lib.items[idx]
         if not item.decodable:
-            messagebox.showwarning("Códec solo lectura", f"La muestra '{item.name}' usa {item.codec_name}.")
+            messagebox.showwarning("Warning", f"Unsupported codec: {item.codec_name}.")
             return
         try:
             wav_b = write_wav_bytes(item.load_audio())
             self.play_wav_bytes_async(wav_b, f"Origen [{item.index:02d}] {item.name}")
         except Exception as exc:
-            messagebox.showerror("Error al decodificar muestra", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def cmd_extract_all_source_wavs(self) -> None:
         if not self.source_lib:
-            messagebox.showinfo("Sin origen", "Carga primero un archivo .bank en el Paso 1.")
+            messagebox.showinfo("Info", "Load a source .bank first.")
             return
         out_d = filedialog.askdirectory(title="Seleccionar carpeta donde extraer los archivos .wav")
         if not out_d:
@@ -3746,10 +4307,7 @@ class SoundPorterApp(tk.Tk):
                 self._refresh_rpm_tab()
                 self.status_var.set("Modo Transmutación Directa activo (100% fiel al .bank de Assetto Corsa sin donante).")
             else:
-                messagebox.showinfo(
-                    "Cargar .bank de AC",
-                    "Para usar el Modo Directo, carga primero un archivo .bank de Assetto Corsa en el Paso 1.",
-                )
+                messagebox.showinfo("Info", "Load a source .bank first.")
                 self.port_mode_var.set("donor")
         else:
             self._update_donor_tree_headings()
@@ -3852,20 +4410,17 @@ class SoundPorterApp(tk.Tk):
                     f"Banco donante AMS2 '{path.name}' cargado ({len(bank.slots)} slots). Pulsa 'Auto-Mapear' tras cargar un origen."
                 )
         except Exception as exc:
-            messagebox.showerror("Error al cargar banco donante AMS2", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def cmd_auto_map(self) -> None:
         if self.is_direct_ac_mode:
-            messagebox.showinfo(
-                "Modo Directo Activo",
-                "En Modo Transmutación Directa no es necesario mapear slots: todos los eventos nativos de Assetto Corsa se transfieren al 100% hacia Automobilista 2.",
-            )
+            messagebox.showinfo("Info", "Direct mode is active.")
             return
         if not self.donor_bank:
-            messagebox.showinfo("Falta banco donante", "Carga primero un banco .bank donante de AMS2.")
+            messagebox.showinfo("Info", "Load a donor .bank first.")
             return
         if not self.source_lib:
-            messagebox.showinfo("Falta audio de origen", "Carga primero un .bank de Assetto Corsa o carpeta WAV en el Paso 1.")
+            messagebox.showinfo("Info", "Load a source .bank first.")
             return
         self.mappings = auto_map_samples(self.donor_bank, self.source_lib)
         est_idle, est_max = estimate_engine_rpm_bounds(self.donor_bank, self.source_lib)
@@ -4068,7 +4623,7 @@ class SoundPorterApp(tk.Tk):
 
     def cmd_pick_custom_wav_for_slot(self) -> None:
         if self._selected_donor_gidx is None:
-            messagebox.showinfo("Seleccionar slot", "Selecciona primero un slot en la tabla superior.")
+            messagebox.showinfo("Info", "Select a slot first.")
             return
         p = filedialog.askopenfilename(
             title="Elegir archivo .wav de reemplazo para este slot",
@@ -4092,7 +4647,7 @@ class SoundPorterApp(tk.Tk):
         if act == "replace_source":
             cval = self.slot_src_combo_var.get()
             if not cval.startswith("["):
-                messagebox.showwarning("Elegir muestra", "Selecciona una muestra del desplegable 'Muestra Origen'.")
+                messagebox.showwarning("Warning", "Select a source sample.")
                 return
             sidx = int(cval[1:3])
             cfg.source_index = sidx
@@ -4100,7 +4655,7 @@ class SoundPorterApp(tk.Tk):
         elif act == "replace_wav":
             wp = self.slot_wav_path_var.get().strip()
             if not wp or not Path(wp).is_file():
-                messagebox.showwarning("Archivo WAV", "Elige un archivo .wav válido.")
+                messagebox.showwarning("Warning", "Select a valid WAV file.")
                 return
             cfg.custom_wav_path = Path(wp)
             cfg.match_reason = f"WAV externo ({Path(wp).name})"
@@ -4114,7 +4669,7 @@ class SoundPorterApp(tk.Tk):
             try:
                 cfg.override_root_rpm = float(rpm_txt)
             except ValueError:
-                messagebox.showwarning("RPM inválido", "Ingresa un número válido para RPM Raíz (ej. 7500).")
+                messagebox.showwarning("Warning", "Invalid Root RPM value.")
                 return
         else:
             cfg.override_root_rpm = None
@@ -4139,7 +4694,7 @@ class SoundPorterApp(tk.Tk):
                 return
             ev = bank.events[gidx]
             if not ev.linked_samples:
-                messagebox.showinfo("Sin muestras", f"El evento '{ev.role}' no tiene muestras directas asociadas.")
+                messagebox.showinfo("Info", "No samples in this event.")
                 return
             sname = ev.linked_samples[0]
             matched = [s for s in bank.slots if s.name == sname]
@@ -4149,25 +4704,20 @@ class SoundPorterApp(tk.Tk):
                 wav_b = bank.extract_slot_wav_bytes(matched[0])
                 self.play_wav_bytes_async(wav_b, f"Evento AC [{ev.role}]: {sname}")
             except Exception as exc:
-                messagebox.showerror("Error al reproducir muestra del evento", str(exc))
+                messagebox.showerror("Error", str(exc))
             return
 
         if not (0 <= gidx < len(bank.slots)):
             return
         sl = bank.slots[gidx]
         if not sl.can_decode_audio:
-            messagebox.showinfo(
-                "Muestra Vorbis del donante",
-                f"El slot original '{sl.name}' está comprimido en {sl.codec_name} dentro del donante.\n\n"
-                "No requiere decodificación para reemplazarlo: cualquier muestra AC o WAV que asignes "
-                "se escuchará y compilará perfectamente en PCM16 o FADPCM.",
-            )
+            messagebox.showinfo("Info", "Vorbis sample preview is not available.")
             return
         try:
             wav_b = bank.extract_slot_wav_bytes(sl)
             self.play_wav_bytes_async(wav_b, f"Original AMS2 [{sl.global_index:02d}] {sl.name}")
         except Exception as exc:
-            messagebox.showerror("Error al reproducir slot donante", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def cmd_preview_mapped_slot(self) -> None:
         if self._selected_donor_gidx is None or not self.active_engine_bank:
@@ -4194,7 +4744,7 @@ class SoundPorterApp(tk.Tk):
             else:
                 self.status_var.set("El slot está configurado como Silencio (Null).")
         except Exception as exc:
-            messagebox.showerror("Error en vista previa", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     # ========================================================================
     # Acciones de Pestaña 3 (Bandas RPM, Throttle Cut y Simulador en 5 Etapas)
@@ -4295,12 +4845,9 @@ class SoundPorterApp(tk.Tk):
                 buf = conform_audio(it.load_audio(), 48000, 2, cfg.gain_db, False)
                 self.play_wav_bytes_async(write_wav_bytes(buf), f"Throttle Cut {persp.upper()} [{s_idx:02d}] {it.name}")
                 return
-            messagebox.showinfo(
-                "Sin muestra de Throttle Cut",
-                f"No hay una muestra asignada en Cut {persp.upper()}. Selecciona una del desplegable o carga un archivo .wav.",
-            )
+            messagebox.showinfo("Info", "No Throttle Cut sample selected.")
         except Exception as exc:
-            messagebox.showerror("Error al reproducir Throttle Cut", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def _parse_sim_rpm_bounds(self) -> tuple[float, float]:
         try:
@@ -4318,7 +4865,7 @@ class SoundPorterApp(tk.Tk):
     def cmd_auto_distribute_rpm(self) -> None:
         bank = self.active_engine_bank
         if not bank or not self.rpm_bands:
-            messagebox.showinfo("Cargar banco", "Carga primero un banco .bank de AC o donante de AMS2.")
+            messagebox.showinfo("Info", "Load a sound bank first.")
             return
         idle_v, max_v = self._parse_sim_rpm_bounds()
         self.sim_idle_rpm_var.set(f"{idle_v:.0f}")
@@ -4433,7 +4980,7 @@ class SoundPorterApp(tk.Tk):
         """Devuelve `(perspectiva, indices_visibles_activos, indices_con_gemelas_aux)` para edición por lotes."""
         bank = self.active_engine_bank
         if not bank or not self.rpm_bands:
-            messagebox.showinfo("Cargar banco", "Carga primero un banco .bank de AC o donante de AMS2.")
+            messagebox.showinfo("Info", "Load a sound bank first.")
             return None
 
         persp = self.rpm_view_persp_var.get()
@@ -4444,7 +4991,7 @@ class SoundPorterApp(tk.Tk):
             if not (self._band_is_silenced(self.rpm_bands[idx]) or self.rpm_bands[idx].is_muted_bus)
         ]
         if not active_vis:
-            messagebox.showinfo("Sin bandas activas", f"No hay bandas activas en la vista {persp.upper()}.")
+            messagebox.showinfo("Info", "No active bands.")
             return None
 
         target_indices = list(active_vis)
@@ -4480,7 +5027,7 @@ class SoundPorterApp(tk.Tk):
         try:
             delta_rpm = float(txt)
         except ValueError:
-            messagebox.showwarning("Valor RPM inválido", "Ingresa un número válido en RPM (ej: +450 o -300).")
+            messagebox.showwarning("Warning", "Invalid RPM value.")
             return
 
         for idx in target_indices:
@@ -4523,7 +5070,7 @@ class SoundPorterApp(tk.Tk):
         try:
             delta_root = float(txt)
         except ValueError:
-            messagebox.showwarning("RPM Raíz inválido", "Ingresa un número válido en RPM (ej: +300 o -250).")
+            messagebox.showwarning("Warning", "Invalid Root RPM value.")
             return
 
         modified_slots: set[int] = set()
@@ -4566,7 +5113,7 @@ class SoundPorterApp(tk.Tk):
         try:
             delta_db = float(txt)
         except ValueError:
-            messagebox.showwarning("Ganancia inválida", "Ingresa un número válido en dB (ej: +2.0 o -1.5).")
+            messagebox.showwarning("Warning", "Invalid gain value.")
             return
 
         modified_slots: set[int] = set()
@@ -4597,16 +5144,12 @@ class SoundPorterApp(tk.Tk):
         if not bank or not self.rpm_bands:
             return
         if self._selected_band_idx is None or not (0 <= self._selected_band_idx < len(self.rpm_bands)):
-            messagebox.showinfo("Seleccionar banda", "Selecciona primero una banda en la tabla o en el gráfico para eliminarla.")
+            messagebox.showinfo("Info", "Select a band first.")
             return
 
         idx = self._selected_band_idx
         b = self.rpm_bands[idx]
-        resp = messagebox.askyesno(
-            "Eliminar Banda",
-            f"¿Deseas eliminar la Banda #{idx:02d} [{b.event_role} / {b.load_role.upper()}]?\n\n"
-            "La banda será silenciada y su pista física quedará libre para ser reasignada o reactivada.",
-        )
+        resp = messagebox.askyesno("Confirm", f"Delete Band #{idx:02d}?")
         if not resp:
             return
 
@@ -4646,7 +5189,7 @@ class SoundPorterApp(tk.Tk):
             return
         pops_bands = [b for b in self.rpm_bands if b.load_role == "pops"]
         if not pops_bands:
-            messagebox.showinfo("POPS", "No hay bandas clasificadas con rol POPS en el banco activo.")
+            messagebox.showinfo("Info", "No POPS bands found.")
             return
 
         any_active = any(not b.is_muted_bus and b.rpm_max > b.rpm_min for b in pops_bands)
@@ -4718,7 +5261,7 @@ class SoundPorterApp(tk.Tk):
         """Reactiva y desmutea la banda seleccionada actualmente."""
         bank = self.active_engine_bank
         if not bank or not self.rpm_bands or self._selected_band_idx is None:
-            messagebox.showinfo("Seleccionar banda", "Selecciona primero una banda silenciada para reactivarla.")
+            messagebox.showinfo("Info", "Select a muted band first.")
             return
         idx = self._selected_band_idx
         if not (0 <= idx < len(self.rpm_bands)):
@@ -4765,7 +5308,7 @@ class SoundPorterApp(tk.Tk):
         """Sobreescribe directamente la muestra asignada a la banda seleccionada con la muestra elegida de AC o WAV."""
         bank = self.active_engine_bank
         if not bank or not self.rpm_bands or self._selected_band_idx is None:
-            messagebox.showinfo("Seleccionar banda", "Selecciona primero una banda en la tabla o en el gráfico para sobreescribir su muestra.")
+            messagebox.showinfo("Info", "Select a band first.")
             return
 
         idx = self._selected_band_idx
@@ -4790,10 +5333,7 @@ class SoundPorterApp(tk.Tk):
                 pass
 
         if not sample_name:
-            messagebox.showwarning(
-                "Seleccionar muestra",
-                "Elige una muestra de Assetto Corsa en la lista desplegable o selecciona un archivo WAV externo.",
-            )
+            messagebox.showwarning("Warning", "Select a sample or WAV file.")
             return
 
         b.is_muted_bus = False
@@ -4881,7 +5421,7 @@ class SoundPorterApp(tk.Tk):
         """Abre un diálogo interactivo para añadir/reasignar una banda al sonido (INT o EXT) desde Assetto Corsa."""
         bank = self.active_engine_bank
         if not bank or not self.rpm_bands:
-            messagebox.showinfo("Cargar banco de audio", "Carga primero un banco .bank de AC o donante de AMS2.")
+            messagebox.showinfo("Info", "Load a sound bank first.")
             return
 
         persp = self.rpm_view_persp_var.get()
@@ -5018,7 +5558,7 @@ class SoundPorterApp(tk.Tk):
                     self.play_wav_bytes_async(write_wav_bytes(ab), f"Preescucha {Path(c_wav).name}")
                     return
                 except Exception as ex:
-                    messagebox.showerror("Error de audio", str(ex))
+                    messagebox.showerror("Error", str(ex))
                     return
             val = add_src_var.get()
             if val.startswith("[") and self.source_lib:
@@ -5027,7 +5567,7 @@ class SoundPorterApp(tk.Tk):
                     ab = self.source_lib.items[s_idx].load_audio()
                     self.play_wav_bytes_async(write_wav_bytes(ab), f"Preescucha {self.source_lib.items[s_idx].name}")
                 except Exception as ex:
-                    messagebox.showerror("Error de audio", str(ex))
+                    messagebox.showerror("Error", str(ex))
 
         act_bar = ttk.Frame(card, style="Card.TFrame")
         act_bar.pack(fill="x", pady=(10, 0))
@@ -5041,11 +5581,11 @@ class SoundPorterApp(tk.Tk):
                 rmax = float(add_rmax_var.get().strip())
                 gain_val = float(add_gain_var.get().strip() or "0.0")
             except ValueError:
-                messagebox.showwarning("Valores inválidos", "Ingresa números válidos en los campos de RPM y ganancia.")
+                messagebox.showwarning("Warning", "Invalid RPM or gain values.")
                 return
 
             if rmax <= rmin + 40.0:
-                messagebox.showwarning("Rango inválido", "RPM Máx debe ser al menos 40 RPM mayor que RPM Mín.")
+                messagebox.showwarning("Warning", "Max RPM must be higher than Min RPM.")
                 return
             fi = max(rmin, min(rmax, fi))
             fo = max(fi, min(rmax, fo))
@@ -5095,7 +5635,7 @@ class SoundPorterApp(tk.Tk):
                     target_band = candidates[0]
 
             if target_band is None:
-                messagebox.showerror("Error", "No se encontró ninguna pista física de audio disponible en esta perspectiva.")
+                messagebox.showerror("Error", "No audio track available.")
                 return
 
             target_band.is_muted_bus = False
@@ -5564,11 +6104,11 @@ class SoundPorterApp(tk.Tk):
             fo = float(self.band_fo_var.get().strip())
             rmax = float(self.band_rmax_var.get().strip())
         except ValueError:
-            messagebox.showwarning("Valores RPM inválidos", "Ingresa valores numéricos válidos para los rangos de RPM.")
+            messagebox.showwarning("Warning", "Invalid RPM values.")
             return
 
         if rmax <= rmin + 40.0:
-            messagebox.showwarning("Rango inválido", "RPM Máx debe ser al menos 40 RPM mayor que RPM Mín.")
+            messagebox.showwarning("Warning", "Max RPM must be higher than Min RPM.")
             return
         fi = max(rmin, min(rmax, fi))
         fo = max(fi, min(rmax, fo))
@@ -5596,7 +6136,7 @@ class SoundPorterApp(tk.Tk):
             try:
                 new_root = float(root_txt)
             except ValueError:
-                messagebox.showwarning("RPM Raíz inválido", "Ingresa un número válido para RPM Raíz (Auto-Pitch).")
+                messagebox.showwarning("Warning", "Invalid Root RPM value.")
                 return
 
         try:
@@ -5661,10 +6201,7 @@ class SoundPorterApp(tk.Tk):
     def _run_engine_pass_simulation(self, persp: str) -> None:
         bank = self.active_engine_bank
         if not bank:
-            messagebox.showinfo(
-                "Cargar Banco de Audio",
-                "Carga primero el banco .bank de origen (Paso 1) o el banco donante de AMS2 (Paso 2) antes de simular.",
-            )
+            messagebox.showinfo("Info", "Load a sound bank first.")
             return
         self.stop_audio_preview()
         self.rpm_view_persp_var.set(persp)
@@ -5713,7 +6250,7 @@ class SoundPorterApp(tk.Tk):
         self.btn_sim_int.config(state="normal")
         self.btn_sim_ext.config(state="normal")
         self.status_var.set("❌ Error al sintetizar la simulación.")
-        messagebox.showerror("Error en Simulador de Motor", err_msg)
+        messagebox.showerror("Error", err_msg)
 
     def _tick_sim_animation(self) -> None:
         traj = self._sim_trajectory
@@ -5737,7 +6274,7 @@ class SoundPorterApp(tk.Tk):
     def cmd_export_simulated_wav(self) -> None:
         bank = self.active_engine_bank
         if not bank:
-            messagebox.showinfo("Sin banco cargado", "Carga primero un banco .bank de AC o donante de AMS2.")
+            messagebox.showinfo("Info", "Load a sound bank first.")
             return
         persp = self.rpm_view_persp_var.get()
         p = filedialog.asksaveasfilename(
@@ -5765,7 +6302,7 @@ class SoundPorterApp(tk.Tk):
             Path(p).write_bytes(wav_bytes)
             self.status_var.set(f"💾 Simulación {persp.upper()} guardada en: {p}")
         except Exception as exc:
-            messagebox.showerror("Error al exportar simulación WAV", str(exc))
+            messagebox.showerror("Error", str(exc))
         persp = self.rpm_view_persp_var.get()
         p = filedialog.asksaveasfilename(
             title=f"Guardar simulación de 5 etapas ({persp.upper()}) como WAV",
@@ -5792,7 +6329,7 @@ class SoundPorterApp(tk.Tk):
             Path(p).write_bytes(wav_bytes)
             self.status_var.set(f"💾 Simulación {persp.upper()} guardada en: {p}")
         except Exception as exc:
-            messagebox.showerror("Error al exportar simulación WAV", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     # ========================================================================
     # Acciones de Pestaña 4 (.csdbin integrado con OMVT)
@@ -5827,7 +6364,7 @@ class SoundPorterApp(tk.Tk):
                 self.veh_folder_var.set(path.stem)
             self.status_var.set(f"Archivo '{path.name}' desempaquetado con éxito mediante el codec OMVT.")
         except Exception as exc:
-            messagebox.showerror("Error al leer .csdbin / .csd", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def _populate_visual_csd_from_doc(self) -> None:
         if not self.csd_doc:
@@ -5887,15 +6424,12 @@ class SoundPorterApp(tk.Tk):
             self._populate_visual_csd_from_doc()
             self.status_var.set("✔ Cambios del código fuente .csd aplicados correctamente.")
         except Exception as exc:
-            messagebox.showerror("Error de sintaxis en .csd", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def cmd_autofill_csdbin_standalone(self) -> None:
         bank = self.active_engine_bank
         if not bank:
-            messagebox.showinfo(
-                "Banco de audio requerido",
-                "Carga primero un banco .bank de Assetto Corsa (Paso 1) o donante de AMS2 (Paso 2) para generar las rutas 'event:/...' de sus eventos.",
-            )
+            messagebox.showinfo("Info", "Load a sound bank first.")
             return
         doc = self._collect_visual_into_doc()
         safe_mod = "".join(
@@ -5991,7 +6525,7 @@ class SoundPorterApp(tk.Tk):
             doc.save_csdbin(Path(p))
             self.status_var.set(f"✔ Archivo guardado: {p}")
         except Exception as exc:
-            messagebox.showerror("Error al empaquetar .csdbin", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     def cmd_export_csd_text(self) -> None:
         doc = self._collect_visual_into_doc()
@@ -6006,7 +6540,7 @@ class SoundPorterApp(tk.Tk):
             doc.save_csd(Path(p))
             self.status_var.set(f"✔ Texto .csd exportado: {p}")
         except Exception as exc:
-            messagebox.showerror("Error al exportar .csd", str(exc))
+            messagebox.showerror("Error", str(exc))
 
     # ========================================================================
     # Acciones y Lógica de Vehículos Vanilla / Base de Automobilista 2
@@ -6160,11 +6694,7 @@ class SoundPorterApp(tk.Tk):
                 self.vanilla_ams2_path_var.set(str(p))
                 self.cmd_rescan_vanilla_catalog()
             else:
-                messagebox.showerror(
-                    "Directorio Inválido",
-                    "La carpeta seleccionada no parece contener una instalación válida de AMS2.\n\n"
-                    "No se encontró la subcarpeta obligatoria 'Audio/AMS2/Vehicles/Sort'.",
-                )
+                messagebox.showerror("Error", "Invalid AMS2 directory.")
 
     def cmd_rescan_vanilla_catalog(self) -> None:
         self.vanilla_mgr.scan_catalog(force=True)
@@ -6178,7 +6708,7 @@ class SoundPorterApp(tk.Tk):
     def cmd_set_vanilla_direct_mode(self) -> None:
         v = self.vanilla_selected_vehicle
         if not v or not v.bank_path.is_file():
-            messagebox.showwarning("Sin Selección", "Por favor selecciona primero un vehículo oficial de la lista.")
+            messagebox.showwarning("Warning", "Select a vehicle first.")
             return
 
         self.port_mode_var.set("direct")
@@ -6202,7 +6732,7 @@ class SoundPorterApp(tk.Tk):
     def cmd_load_vanilla_as_donor(self) -> None:
         v = self.vanilla_selected_vehicle
         if not v or not v.bank_path.is_file():
-            messagebox.showwarning("Sin Selección", "Por favor selecciona un vehículo vanilla de la lista.")
+            messagebox.showwarning("Warning", "Select a vehicle first.")
             return
         self._load_donor_bank_file(v.bank_path)
         self.notebook.select(self.tab_donor)
@@ -6219,19 +6749,13 @@ class SoundPorterApp(tk.Tk):
     def cmd_restore_selected_vanilla(self) -> None:
         v = self.vanilla_selected_vehicle
         if not v:
-            messagebox.showwarning("Sin Selección", "Selecciona un vehículo vanilla de la lista.")
+            messagebox.showwarning("Warning", "Select a vehicle first.")
             return
         if not v.is_modified and not v.has_backup and not (v.bank_path.parent / f"{v.bank_path.name}.orig").is_file():
-            messagebox.showinfo("Vehículo Ya Original", f"'{v.display_name}' ya está en su estado 100% original de Steam.")
+            messagebox.showinfo("Info", "Already using original sound.")
             return
 
-        ans = messagebox.askyesno(
-            "Restaurar Vehículo a Original de Steam",
-            f"¿Deseas restaurar '{v.display_name}' a sus sonidos originales de fábrica de Steam?\n\n"
-            f"• Archivo: {v.bank_path}\n"
-            f"• Comprobación: Hash SHA256 idéntico al original\n\n"
-            f"La restauración es instantánea y no requiere comprobación en Steam.",
-        )
+        ans = messagebox.askyesno("Confirm", f"Restore '{v.display_name}' to original sound?")
         if not ans:
             return
 
@@ -6239,26 +6763,17 @@ class SoundPorterApp(tk.Tk):
         if ok:
             self._populate_vanilla_vehicles_list(select_id=v.vehicle_id)
             self.status_var.set(f"✔ '{v.display_name}' restaurado con éxito a original.")
-            messagebox.showinfo("Restauración Exitosa", msg)
+            messagebox.showinfo("Done", "Sound restored successfully.")
         else:
-            messagebox.showerror("Error al Restaurar", msg)
+            messagebox.showerror("Error", msg)
 
     def cmd_restore_all_vanilla(self) -> None:
         modded = self.vanilla_mgr.get_modified_vehicles()
         if not modded:
-            messagebox.showinfo(
-                "Todos los Vehículos Originales",
-                "Todos los vehículos oficiales de Automobilista 2 ya están en su estado 100% original de Steam.",
-            )
+            messagebox.showinfo("Info", "No modified vehicles found.")
             return
 
-        ans = messagebox.askyesno(
-            "Restaurar TODOS los Vehículos Vanilla",
-            f"Se han detectado {len(modded)} vehículo(s) vanilla con sonidos modificados:\n\n"
-            + "\n".join(f"• {v.display_name}" for v in modded[:10])
-            + (f"\n... y {len(modded)-10} más." if len(modded) > 10 else "")
-            + "\n\n¿Deseas restaurar TODOS los vehículos al estado original de Steam ahora?",
-        )
+        ans = messagebox.askyesno("Confirm", "Restore all modified vehicles?")
         if not ans:
             return
 
@@ -6333,16 +6848,14 @@ class SoundPorterApp(tk.Tk):
         def do_restore_selected() -> None:
             sel = tree.selection()
             if not sel or sel[0].startswith("("):
-                messagebox.showwarning(
-                    "No Selection", "Please select a vehicle from the list to restore.", parent=dlg
-                )
+                messagebox.showwarning("Warning", "Select a vehicle first.", parent=dlg)
                 return
             veh_id = sel[0]
             veh = self.vanilla_mgr.get_vehicle_by_id(veh_id)
             if veh:
                 ok, msg = self.vanilla_mgr.restore_vehicle(veh)
                 if ok:
-                    messagebox.showinfo("Restored", msg, parent=dlg)
+                    messagebox.showinfo("Done", "Sound restored successfully.", parent=dlg)
                     refresh_tree()
                     self._populate_vanilla_vehicles_list()
                     if self._current_view == "modified":
@@ -6353,20 +6866,16 @@ class SoundPorterApp(tk.Tk):
         def do_restore_all() -> None:
             mod_list = self.vanilla_mgr.get_modified_vehicles()
             if not mod_list:
-                messagebox.showinfo("No Modified Vehicles", "There are no modified vanilla vehicles.", parent=dlg)
+                messagebox.showinfo("Info", "No modified vehicles found.", parent=dlg)
                 return
-            if not messagebox.askyesno(
-                "Confirm Full Restore",
-                "Do you want to restore ALL modified vanilla vehicles back to their original Steam state?",
-                parent=dlg,
-            ):
+            if not messagebox.askyesno("Confirm", "Restore all modified vehicles?", parent=dlg):
                 return
             s_cnt, f_cnt, msgs = self.vanilla_mgr.restore_all()
             refresh_tree()
             self._populate_vanilla_vehicles_list()
             if self._current_view == "modified":
                 self._refresh_modified_sounds_list()
-            messagebox.showinfo("Done", f"Successfully restored {s_cnt} vehicle(s).", parent=dlg)
+            messagebox.showinfo("Done", f"Restored {s_cnt} vehicle(s).", parent=dlg)
 
         ttk.Button(
             bot_f,
@@ -6392,18 +6901,12 @@ class SoundPorterApp(tk.Tk):
 
         if self.is_direct_ac_mode:
             if not self.source_lib or not self.source_lib.fmod_bank:
-                messagebox.showwarning(
-                    "Falta Banco de Assetto Corsa",
-                    "Por favor carga un archivo .bank de Assetto Corsa en la Pestaña 1 antes de compilar.",
-                )
+                messagebox.showwarning("Warning", "Load a source .bank first.")
                 self.notebook.select(self.tab_source)
                 return
         else:
             if not self.donor_bank:
-                messagebox.showwarning(
-                    "Falta Banco Donante AMS2",
-                    "Por favor carga un archivo .bank donante de Automobilista 2 en la Pestaña 2 antes de compilar.",
-                )
+                messagebox.showwarning("Warning", "Load a donor .bank first.")
                 self.notebook.select(self.tab_donor)
                 return
 
@@ -6412,11 +6915,7 @@ class SoundPorterApp(tk.Tk):
             if self.csd_doc is not None:
                 csd_to_export = self._collect_visual_into_doc()
             else:
-                ans = messagebox.askyesno(
-                    "Sin archivo .csdbin cargado",
-                    "No has abierto ningún archivo .csdbin en la Pestaña 4.\n\n"
-                    "¿Deseas compilar únicamente el archivo .bank y el reporte JSON de GUIDs?",
-                )
+                ans = messagebox.askyesno("Confirm", "Export without .csdbin?")
                 if not ans:
                     self.notebook.select(self.tab_csdbin)
                     return
@@ -6554,25 +7053,19 @@ class SoundPorterApp(tk.Tk):
                 subprocess.Popen(["explorer", str(summary.output_root)])
             except Exception:
                 pass
-        messagebox.showinfo(
-            "Mod Package Generated Successfully!",
-            f"The FMOD bank and vehicle configuration were compiled successfully in:\n\n{summary.output_root}",
-        )
+        messagebox.showinfo("Done", "Export completed successfully.")
 
     def _on_export_error(self, err_msg: str) -> None:
         self.progress.stop()
         self._set_import_buttons_state("normal")
         self._append_log(f"❌ BUILD ERROR: {err_msg}")
         self.status_var.set("❌ Error during compilation.")
-        messagebox.showerror("Export Error", err_msg)
+        messagebox.showerror("Error", err_msg)
 
     def _run_inject_vanilla(self) -> None:
         veh = self.vanilla_selected_vehicle
         if not veh:
-            messagebox.showwarning(
-                "No Vanilla Vehicle Selected",
-                "Please select an official / vanilla vehicle from the list before importing.",
-            )
+            messagebox.showwarning("Warning", "Select a vehicle first.")
             return
 
         audio_scope = self.vanilla_audio_scope_var.get()
@@ -6582,34 +7075,19 @@ class SoundPorterApp(tk.Tk):
 
         if self.is_direct_ac_mode:
             if not self.source_lib or not self.source_lib.fmod_bank:
-                messagebox.showwarning(
-                    "Missing Assetto Corsa Bank",
-                    "Please select an Assetto Corsa .bank file in Step 1 before importing.",
-                )
+                messagebox.showwarning("Warning", "Select a source .bank file first.")
                 return
             ac_roles = {ev.role for ev in self.source_lib.fmod_bank.events}
             ac_paths_l = " ".join((ev.path or "").lower() for ev in self.source_lib.fmod_bank.events)
             if audio_scope == "interior" and "EngineInt" not in ac_roles and "_int" not in ac_paths_l and "cockpit" not in ac_paths_l:
-                messagebox.showwarning(
-                    "Missing Interior Audio in Source Bank",
-                    "The selected Assetto Corsa .bank file does not appear to contain an interior (onboard) engine event.\n\n"
-                    "Please select another source .bank or choose a different audio scope.",
-                )
+                messagebox.showwarning("Warning", "Source .bank has no interior audio.")
                 return
             if audio_scope == "exterior" and "EngineExt" not in ac_roles and "_ext" not in ac_paths_l and "exterior" not in ac_paths_l:
-                messagebox.showwarning(
-                    "Missing Exterior Audio in Source Bank",
-                    "The selected Assetto Corsa .bank file does not appear to contain an exterior engine event.\n\n"
-                    "Please select another source .bank or choose a different audio scope.",
-                )
+                messagebox.showwarning("Warning", "Source .bank has no exterior audio.")
                 return
         else:
             if not self.donor_bank:
-                ans = messagebox.askyesno(
-                    "Load Donor Bank Automatically",
-                    f"No donor bank is loaded.\n\n"
-                    f"Do you want to load '{veh.display_name}' original bank as donor?",
-                )
+                ans = messagebox.askyesno("Confirm", "Load original bank as donor?")
                 if ans:
                     self.cmd_load_vanilla_as_donor()
                 return
@@ -6626,6 +7104,12 @@ class SoundPorterApp(tk.Tk):
         )
 
         if use_surgical_c and event_target_mode == "specific":
+            sel_player_ev_snap = VanillaVehicleManager.expand_evib_parent_guids(
+                veh.player_engine_variants, sel_player_ev_snap
+            )
+            sel_ai_ev_snap = VanillaVehicleManager.expand_evib_parent_guids(
+                veh.ai_engine_variants, sel_ai_ev_snap
+            )
             p_matches = [
                 ev for ev in veh.player_engine_variants
                 if ev.guid_str.lower() in sel_player_ev_snap
@@ -6636,11 +7120,7 @@ class SoundPorterApp(tk.Tk):
                 )
             ]
             if not p_matches:
-                messagebox.showwarning(
-                    "No Matching Player Events Selected",
-                    f"No Player engine events matching the '{self._format_audio_scope_label(audio_scope)}' scope are currently selected.\n\n"
-                    "Click 'Choose events...' to select at least one matching event.",
-                )
+                messagebox.showwarning("Warning", "Select at least one matching event.")
                 return
 
         if use_surgical_c:
@@ -6655,27 +7135,17 @@ class SoundPorterApp(tk.Tk):
         else:
             target_ev_line = ""
 
-        ans_confirm = messagebox.askyesno(
-            "Confirm Vanilla Sound Import",
-            f"Do you want to import the new sound into the official vehicle:\n\n"
-            f"'{veh.display_name}'?\n\n"
-            f"• File: {veh.bank_path}\n"
-            f"• Audio Scope: {scope_detail_lbl}\n"
-            f"{target_ev_line}"
-            f"• Mode: {'Direct AC Transmutation (100% Faithful)' if self.is_direct_ac_mode else 'Donor Mapping'}\n\n"
-            f"🛡️ A safe backup (SHA256) will be created automatically before modifying anything.\n"
-            f"You can restore the original Steam sound at any time with one click.",
-        )
+        ans_confirm = messagebox.askyesno("Confirm", f"Import sound into '{veh.display_name}'?")
         if not ans_confirm:
             return
 
         self._set_import_buttons_state("disabled")
         self.progress.start(12)
         mode_label = (
-            "Direct AC Surgical EVIB Proxy (100% Faithful)"
+            "Direct AC "
             if use_surgical_c
             else (
-                "Direct AC Transmutation (100% Faithful)"
+                "Direct AC Transmutation"
                 if self.is_direct_ac_mode
                 else f"Donor Mapping ({self.codec_choice_var.get()})"
             )
@@ -6750,14 +7220,17 @@ class SoundPorterApp(tk.Tk):
                 surgical_mod_ai_guids: list[str] = []
                 surgical_ac_int_g_str = ""
                 surgical_ac_ext_g_str = ""
+                surgical_layers_out: list[dict[str, Any]] = []
 
                 if use_surgical_c and is_direct:
                     # Opción C: Injerto quirúrgico por evento + Enrutador liviano EVIB Proxy
                     # Mantiene intactos los eventos no seleccionados y evita clonados masivos en bancos multi-evento.
                     assert self.source_lib and self.source_lib.fmod_bank
                     ac_fmod = self.source_lib.fmod_bank
+                    ac_fsb_total_bytes = sum(len(sb.raw_fsb_bytes) for sb in ac_fmod.subbanks)
+                    compress_threshold = 8_000_000 if layer_on_modified else 20_000_000
                     use_compressed_direct = (
-                        sum(len(sb.raw_fsb_bytes) for sb in ac_fmod.subbanks) > 20_000_000
+                        ac_fsb_total_bytes > compress_threshold
                         and any(sl.mode == FSB5_MODE_PCM16 for sl in ac_fmod.slots)
                     )
                     direct_codec = FSB5_MODE_FADPCM if use_compressed_direct else None
@@ -6861,8 +7334,13 @@ class SoundPorterApp(tk.Tk):
                         if (layer_on_modified and veh.bank_path.is_file())
                         else native_p
                     )
+                    orig_nat_p_bank = FmodBank(native_p)
+                    host_p_bank = FmodBank(host_p_path) if host_p_path != native_p else orig_nat_p_bank
+                    p_seed_sig = hashlib.sha256(
+                        b"".join(sorted(int_targets_p + ext_targets_p)) + (ac_fmod.bank_guid or b"")
+                    ).hexdigest()[:10]
                     bank_bytes, meta_p = graft_ac_into_native_bank_surgical(
-                        native_bank=FmodBank(host_p_path),
+                        native_bank=host_p_bank,
                         ported_ac_bank=FmodBank(raw=direct_res.bank_bytes),
                         ac_int_event_guid=ac_int_g_b,
                         ac_ext_event_guid=ac_ext_g_b,
@@ -6874,13 +7352,15 @@ class SoundPorterApp(tk.Tk):
                         native_panners=_extract_native_exterior_spatializers(native_p),
                         default_prefer_throttle=bool(getattr(veh, "prefers_throttle_player", False)),
                         mod_identifier=veh.car_name,
-                        seed_tag=f"surgical:p:{audio_scope}:{len(int_targets_p)}x{len(ext_targets_p)}",
+                        seed_tag=f"surgical:p:{audio_scope}:{p_seed_sig}",
+                        original_native_bank=orig_nat_p_bank,
                     )
                     errs_p_surg = verify_fmod_bank_integrity(bank_bytes)
                     if errs_p_surg:
                         raise RuntimeError(f"FMOD surgical player bank validation failed: {errs_p_surg[0]}")
 
-                    surgical_mod_p_guids = [bytes_to_guid_str(g) for g in (int_targets_p + ext_targets_p)]
+                    cur_pass_p_guids = [bytes_to_guid_str(g) for g in (int_targets_p + ext_targets_p)]
+                    surgical_mod_p_guids = list(cur_pass_p_guids)
                     if layer_on_modified and getattr(veh, "modified_player_event_guids", None):
                         prev_set = {g.lower(): g for g in veh.modified_player_event_guids}
                         for g_s in surgical_mod_p_guids:
@@ -6890,6 +7370,7 @@ class SoundPorterApp(tk.Tk):
                     surgical_ac_ext_g_str = bytes_to_guid_str(meta_p["ac_ext_guid"]) if meta_p.get("ac_ext_guid") else ""
 
                     # 2. Banco AI quirúrgico con EVIB Proxy (si aplica)
+                    cur_pass_ai_guids: list[str] = []
                     if audio_scope != "interior" and sync_ai and veh.ai_bank_path and veh.ai_event_guids:
                         orig_ai_candidate = veh.ai_bank_path.parent / f"{veh.ai_bank_path.name}.orig"
                         native_ai_p = (
@@ -6968,8 +7449,13 @@ class SoundPorterApp(tk.Tk):
                                     if (layer_on_modified and veh.ai_bank_path.is_file())
                                     else native_ai_p
                                 )
+                                orig_nat_ai_bank = FmodBank(native_ai_p)
+                                host_ai_bank = FmodBank(host_ai_path) if host_ai_path != native_ai_p else orig_nat_ai_bank
+                                ai_seed_sig = hashlib.sha256(
+                                    b"".join(sorted(ai_int_targets + ai_ext_targets)) + (ac_fmod.bank_guid or b"")
+                                ).hexdigest()[:10]
                                 ai_bytes, _ = graft_ac_into_native_bank_surgical(
-                                    native_bank=FmodBank(host_ai_path),
+                                    native_bank=host_ai_bank,
                                     ported_ac_bank=FmodBank(raw=ai_direct_res.bank_bytes),
                                     ac_int_event_guid=ac_ai_int_b,
                                     ac_ext_event_guid=ac_ai_ext_b,
@@ -6980,18 +7466,59 @@ class SoundPorterApp(tk.Tk):
                                     native_panners=_extract_native_exterior_spatializers(native_ai_p),
                                     default_prefer_throttle=bool(getattr(veh, "prefers_throttle_ai", False)),
                                     mod_identifier=f"{veh.car_name}_AI",
-                                    seed_tag=f"surgical:ai:{audio_scope}:{len(ai_int_targets)}x{len(ai_ext_targets)}",
+                                    seed_tag=f"surgical:ai:{audio_scope}:{ai_seed_sig}",
                                     ai_live_guids=ai_live_set,
+                                    original_native_bank=orig_nat_ai_bank,
                                 )
                                 errs_ai_surg = verify_fmod_bank_integrity(ai_bytes)
                                 if errs_ai_surg:
                                     raise RuntimeError(f"FMOD surgical AI bank validation failed: {errs_ai_surg[0]}")
-                                surgical_mod_ai_guids = [bytes_to_guid_str(g) for g in (ai_int_targets + ai_ext_targets)]
+                                cur_pass_ai_guids = [bytes_to_guid_str(g) for g in (ai_int_targets + ai_ext_targets)]
+                                surgical_mod_ai_guids = list(cur_pass_ai_guids)
                                 if layer_on_modified and getattr(veh, "modified_ai_event_guids", None):
                                     prev_ai = {g.lower(): g for g in veh.modified_ai_event_guids}
                                     for g_s in surgical_mod_ai_guids:
                                         prev_ai[g_s.lower()] = g_s
                                     surgical_mod_ai_guids = list(prev_ai.values())
+                    elif layer_on_modified and getattr(veh, "modified_ai_event_guids", None):
+                        surgical_mod_ai_guids = list(veh.modified_ai_event_guids)
+
+                    # Actualizar registro de capas quirúrgicas por auto (soporta Edit Modified Sound multi-auto)
+                    new_layer_entry = {
+                        "player_guids": list(cur_pass_p_guids),
+                        "ai_guids": list(cur_pass_ai_guids),
+                        "ac_int_guid": surgical_ac_int_g_str,
+                        "ac_ext_guid": surgical_ac_ext_g_str,
+                        "scope": audio_scope,
+                    }
+                    if layer_on_modified:
+                        prev_layers = [
+                            dict(ly)
+                            for ly in (getattr(veh, "surgical_layers", None) or ())
+                            if isinstance(ly, dict)
+                        ]
+                        if not prev_layers and (getattr(veh, "modified_player_event_guids", None) or getattr(veh, "modified_ai_event_guids", None)):
+                            prev_layers = [
+                                {
+                                    "player_guids": list(getattr(veh, "modified_player_event_guids", None) or ()),
+                                    "ai_guids": list(getattr(veh, "modified_ai_event_guids", None) or ()),
+                                    "ac_int_guid": str(getattr(veh, "surgical_ac_int_guid", "") or ""),
+                                    "ac_ext_guid": str(getattr(veh, "surgical_ac_ext_guid", "") or ""),
+                                    "scope": str(getattr(veh, "modified_scope", "full") or "full"),
+                                }
+                            ]
+                        ov_p = {g.lower() for g in cur_pass_p_guids}
+                        ov_ai = {g.lower() for g in cur_pass_ai_guids}
+                        for ly in prev_layers:
+                            rem_p = [g for g in (ly.get("player_guids") or ()) if g.lower() not in ov_p]
+                            rem_ai = [g for g in (ly.get("ai_guids") or ()) if g.lower() not in ov_ai]
+                            if rem_p or rem_ai:
+                                ly["player_guids"] = rem_p
+                                ly["ai_guids"] = rem_ai
+                                surgical_layers_out.append(ly)
+                        surgical_layers_out.append(new_layer_entry)
+                    else:
+                        surgical_layers_out = [new_layer_entry]
                 else:
                     rep_p: set[bytes] = set()
                     sil_p: set[bytes] = set()
@@ -7186,6 +7713,8 @@ class SoundPorterApp(tk.Tk):
                     modified_ai_event_guids=surgical_mod_ai_guids,
                     surgical_ac_int_guid=surgical_ac_int_g_str,
                     surgical_ac_ext_guid=surgical_ac_ext_g_str,
+                    surgical_layers=surgical_layers_out,
+                    preserve_existing_ai=layer_on_modified,
                 )
                 if not ok:
                     raise RuntimeError(msg)
@@ -7216,17 +7745,7 @@ class SoundPorterApp(tk.Tk):
         )
 
         self._populate_vanilla_vehicles_list(select_id=veh.vehicle_id)
-        messagebox.showinfo(
-            "Sound Successfully Imported into Official Vehicle!",
-            f"The new sound has been installed and activated for '{veh.display_name}'.\n\n"
-            f"• File: {veh.bank_path.name}\n"
-            f"• Audio Scope: {scope_detail_lbl}\n"
-            f"• Size: {byte_count:,} bytes\n"
-            f"• Original backup: Protected (SHA256)\n\n"
-            f"This vehicle will now use the imported sound in Automobilista 2.\n"
-            f"You can restore the original Steam sound at any time from this tool "
-            f"without needing to verify game files in Steam.",
-        )
+        messagebox.showinfo("Done", "Sound imported successfully.")
 
 
 def launch_gui() -> None:

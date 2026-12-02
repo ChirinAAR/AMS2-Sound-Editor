@@ -2329,6 +2329,697 @@ def main() -> None:
         print("   Preservación de Starter/Starting (FADPCM+Vorbis) y Transmisión/Gearshift AMS2 (Vanilla + Mod + re-export) verificada al 100%!")
         gc.collect()
 
+        # 27. Regresión: Apilado multi-evento (EVIT + Player & AI simultáneos + FMOD 1.08 runtime + preserve_existing_ai)
+        print("27. Probando regresión de apilado multi-evento (LIST:EVIT, Player+AI simultáneos, partial overwrite y runtime FMOD 1.08)...")
+        audi_27 = next((v for v in vm23._vehicles_cache if "audi_v10_gt3" in v.vehicle_id.lower()), None)
+        if audi_27 and audi_27.ai_bank_path and AC_BANK_PATH.is_file() and AC_MOD_488_BANK.is_file():
+            vm23.load_vehicle_events_info(audi_27)
+            anp27 = vm23.backup_dir / audi_27.vehicle_id / audi_27.bank_path.name
+            if not anp27.is_file():
+                anp27 = audi_27.bank_path
+            ana27 = vm23.backup_dir / audi_27.vehicle_id / audi_27.ai_bank_path.name
+            if not ana27.is_file():
+                ana27 = audi_27.ai_bank_path
+
+            nat_p27_b = FmodBank(anp27)
+            nat_a27_b = FmodBank(ana27)
+            pmap27 = {guid_str_to_bytes(g): p for g, p in vm23.get_master_strings().items() if p.startswith("event:/")}
+            ac_a27 = FmodBank(AC_BANK_PATH)
+            ac_b27 = FmodBank(AC_MOD_488_BANK, guids_path=(AC_MOD_488_GUIDS if AC_MOD_488_GUIDS.is_file() else None))
+
+            hur_pi27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.player_engine_variants if e.role == "EngineInt" and "huracan" in e.short_name.lower()]
+            hur_pe27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.player_engine_variants if e.role == "EngineExt" and "huracan" in e.short_name.lower()]
+            r8_pi27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.player_engine_variants if e.role == "EngineInt" and "r8_lms_gt3" in e.short_name.lower()]
+            r8_pe27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.player_engine_variants if e.role == "EngineExt" and "r8_lms_gt3" in e.short_name.lower()]
+            gt4_pi27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.player_engine_variants if e.role == "EngineInt" and "gt4" in e.short_name.lower()]
+
+            hur_ai27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.ai_engine_variants if e.role == "ai_engine_int" and "huracan" in e.short_name.lower()]
+            hur_ae27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.ai_engine_variants if e.role != "ai_engine_int" and "huracan" in e.short_name.lower()]
+            r8_ai27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.ai_engine_variants if e.role == "ai_engine_int" and "r8_lms_gt3" in e.short_name.lower()]
+            r8_ae27 = [guid_str_to_bytes(e.guid_str) for e in audi_27.ai_engine_variants if e.role != "ai_engine_int" and "r8_lms_gt3" in e.short_name.lower()]
+
+            def _graft_pair_27(host_p_b, host_a_b, src_ac_b, pi, pe, ai_i, ai_e, stag):
+                rp = build_direct_ported_bank_from_ac(
+                    ac_bank=src_ac_b, mod_identifier=audi_27.car_name, standalone_guids=False,
+                    target_role_guids={"EngineInt": bytes_to_guid_str(pi[0]), "EngineExt": bytes_to_guid_str(pe[0])},
+                    target_role_paths=audi_27.event_paths, target_bank_guid=audi_27.bank_guid or None,
+                    native_bank_path=anp27,
+                )
+                gp, mp = graft_ac_into_native_bank_surgical(
+                    native_bank=host_p_b, ported_ac_bank=FmodBank(raw=rp.bank_bytes),
+                    ac_int_event_guid=guid_str_to_bytes(rp.role_to_event_guid["EngineInt"]),
+                    ac_ext_event_guid=guid_str_to_bytes(rp.role_to_event_guid["EngineExt"]),
+                    target_int_guids=pi, target_ext_guids=pe, event_paths_map=pmap27,
+                    is_ai_bank=False, native_panners=_extract_native_exterior_spatializers(anp27),
+                    mod_identifier=audi_27.car_name, seed_tag=f"{stag}:p",
+                    original_native_bank=nat_p27_b,
+                )
+                ga = None
+                if host_a_b is not None and (ai_i or ai_e):
+                    tra = {}
+                    if ai_i:
+                        tra["ai_engine_int"] = bytes_to_guid_str(ai_i[0])
+                    if ai_e:
+                        tra["ai_engine_ext"] = bytes_to_guid_str(ai_e[0])
+                    ra = build_direct_ported_bank_from_ac(
+                        ac_bank=src_ac_b, mod_identifier=f"{audi_27.car_name}_AI", standalone_guids=False,
+                        target_role_guids=tra, target_role_paths=audi_27.ai_event_paths,
+                        target_bank_guid=audi_27.ai_bank_guid or None, is_ai_bank=True,
+                        mute_secondary_pops=True, native_bank_path=ana27,
+                    )
+                    ga, _ = graft_ac_into_native_bank_surgical(
+                        native_bank=host_a_b, ported_ac_bank=FmodBank(raw=ra.bank_bytes),
+                        ac_int_event_guid=(guid_str_to_bytes(ra.role_to_event_guid["ai_engine_int"]) if ai_i else None),
+                        ac_ext_event_guid=(guid_str_to_bytes(ra.role_to_event_guid["ai_engine_ext"]) if ai_e else None),
+                        target_int_guids=ai_i, target_ext_guids=ai_e, event_paths_map=pmap27,
+                        is_ai_bank=True, native_panners=_extract_native_exterior_spatializers(ana27),
+                        mod_identifier=f"{audi_27.car_name}_AI", seed_tag=f"{stag}:ai",
+                        original_native_bank=nat_a27_b,
+                    )
+                return gp, ga, mp
+
+            p1_27, a1_27, _ = _graft_pair_27(nat_p27_b, nat_a27_b, ac_a27, hur_pi27, hur_pe27, hur_ai27, hur_ae27, "t27_1")
+            assert not verify_fmod_bank_integrity(p1_27)
+            assert not verify_fmod_bank_integrity(a1_27)
+            assert b"EVIT" in p1_27 and b"EVIN" not in p1_27, "El proxy EVIB debe emitirse como LIST:EVIT (nunca EVIN)!"
+
+            # Confirmar que verify_fmod_bank_integrity rechaza LIST:EVIN inmediatamente
+            corrupt_evin = p1_27.replace(b"EVIT", b"EVIN", 1)
+            corrupt_errs = verify_fmod_bank_integrity(corrupt_evin)
+            assert any("EVIS" in e and "EVIN" in e for e in corrupt_errs), f"El validador debió rechazar LIST:EVIN: {corrupt_errs}"
+
+            # Pass 2 apilado sobre Pass 1 (Player + AI con 2 grupos EVIT independientes)
+            p2_27, a2_27, _ = _graft_pair_27(FmodBank(raw=p1_27), FmodBank(raw=a1_27), ac_b27, r8_pi27, r8_pe27, r8_ai27, r8_ae27, "t27_2")
+            assert not verify_fmod_bank_integrity(p2_27)
+            assert not verify_fmod_bank_integrity(a2_27)
+            assert_sndh_and_fsb_alignment(p2_27)
+            assert_sndh_and_fsb_alignment(a2_27)
+
+            # Pass parcial sobrescribiendo solo 1 de los 2 proxies EVIT de Huracán
+            p_part27, _, _ = _graft_pair_27(FmodBank(raw=p1_27), None, ac_b27, hur_pi27, [hur_pe27[0]], [], [], "t27_part")
+            assert not verify_fmod_bank_integrity(p_part27)
+
+            # Verificar preserve_existing_ai=True en install_sound (Interior-only layered no debe borrar _AI.bank)
+            with tempfile.TemporaryDirectory() as td27:
+                sbx27_root = Path(td27) / "AMS2"
+                sbx27_bk = Path(td27) / "bk"
+                rel_p27 = audi_27.bank_path.relative_to(vm23.ams2_root)
+                rel_a27 = audi_27.ai_bank_path.relative_to(vm23.ams2_root)
+                (sbx27_root / rel_p27).parent.mkdir(parents=True, exist_ok=True)
+                (sbx27_root / rel_p27).write_bytes(anp27.read_bytes())
+                (sbx27_root / rel_a27).write_bytes(ana27.read_bytes())
+                vm27 = VanillaVehicleManager(ams2_root=sbx27_root, backup_dir=sbx27_bk)
+                sv27 = vm27.scan_catalog(force=True)[0]
+                ok1, _ = vm27.install_sound(sv27, p1_27, ai_bank_bytes=a1_27, audio_scope="full", surgical_mode=True)
+                assert ok1 and sv27.ai_bank_path.read_bytes() == a1_27
+                ok2, _ = vm27.install_sound(sv27, p2_27, ai_bank_bytes=None, audio_scope="interior", surgical_mode=True, preserve_existing_ai=True)
+                assert ok2 and sv27.ai_bank_path.read_bytes() == a1_27, "preserve_existing_ai=True no debe resetear _AI.bank!"
+                assert sv27.modified_scope == "full"
+
+            # Si las DLL reales de FMOD Studio 1.08 de AC están disponibles, validar carga + reproducción real simultánea!
+            ac_dll_dir = Path(r"D:\SteamLibrary\steamapps\common\assettocorsa")
+            if (ac_dll_dir / "fmod64.dll").is_file() and (ac_dll_dir / "fmodstudio64.dll").is_file():
+                import ctypes, os, time as _time27
+                os.add_dll_directory(str(ac_dll_dir))
+                _fc = ctypes.WinDLL(str(ac_dll_dir / "fmod64.dll"))
+                _fs = ctypes.WinDLL(str(ac_dll_dir / "fmodstudio64.dll"))
+                _vp, _vpp = ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+                _fc.FMOD_System_Create.argtypes = [_vpp]
+                _fc.FMOD_System_GetVersion.argtypes = [_vp, ctypes.POINTER(ctypes.c_uint)]
+                _fc.FMOD_System_Release.argtypes = [_vp]
+                _fc.FMOD_System_SetOutput.argtypes = [_vp, ctypes.c_int]
+                _fc.FMOD_System_Update.argtypes = [_vp]
+                _fc.FMOD_System_GetChannelsPlaying.argtypes = [_vp, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+                _fs.FMOD_Studio_System_Create.argtypes = [_vpp, ctypes.c_uint]
+                _fs.FMOD_Studio_System_GetLowLevelSystem.argtypes = [_vp, _vpp]
+                _fs.FMOD_Studio_System_Initialize.argtypes = [_vp, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, _vp]
+                _fs.FMOD_Studio_System_LoadBankFile.argtypes = [_vp, ctypes.c_char_p, ctypes.c_uint, _vpp]
+                _fs.FMOD_Studio_System_Update.argtypes = [_vp]
+                _fs.FMOD_Studio_System_Release.argtypes = [_vp]
+                _fs.FMOD_Studio_Bank_LoadSampleData.argtypes = [_vp]
+                _fs.FMOD_Studio_Bank_GetSampleLoadingState.argtypes = [_vp, ctypes.POINTER(ctypes.c_int)]
+                _fs.FMOD_Studio_System_GetEventByID.argtypes = [_vp, ctypes.c_char_p, _vpp]
+                _fs.FMOD_Studio_EventDescription_CreateInstance.argtypes = [_vp, _vpp]
+                _fs.FMOD_Studio_EventInstance_SetParameterValue.argtypes = [_vp, ctypes.c_char_p, ctypes.c_float]
+                _fs.FMOD_Studio_EventInstance_Start.argtypes = [_vp]
+                _fs.FMOD_Studio_EventInstance_GetPlaybackState.argtypes = [_vp, ctypes.POINTER(ctypes.c_int)]
+                _fs.FMOD_Studio_EventInstance_Stop.argtypes = [_vp, ctypes.c_int]
+                _fs.FMOD_Studio_EventInstance_Release.argtypes = [_vp]
+
+                class _PD_F(ctypes.Structure): _fields_ = [("min", ctypes.c_float), ("max", ctypes.c_float), ("defaultval", ctypes.c_float), ("mapping", ctypes.c_byte * 40)]
+                class _PD_I(ctypes.Structure): _fields_ = [("min", ctypes.c_int), ("max", ctypes.c_int), ("defaultval", ctypes.c_int), ("goestoinf", ctypes.c_int), ("valuenames", _vp)]
+                class _PD_B(ctypes.Structure): _fields_ = [("defaultval", ctypes.c_int), ("valuenames", _vp)]
+                class _PD_D(ctypes.Structure): _fields_ = [("datatype", ctypes.c_int)]
+                class _PD_U(ctypes.Union): _fields_ = [("f", _PD_F), ("i", _PD_I), ("b", _PD_B), ("d", _PD_D)]
+                class _PD(ctypes.Structure): _fields_ = [("type", ctypes.c_int), ("name", ctypes.c_char * 16), ("label", ctypes.c_char * 16), ("desc", ctypes.c_char_p), ("u", _PD_U)]
+                class _DD(ctypes.Structure):
+                    _fields_ = [
+                        ("sdk", ctypes.c_uint), ("name", ctypes.c_char * 32), ("ver", ctypes.c_uint), ("ni", ctypes.c_int), ("no", ctypes.c_int),
+                        ("c", _vp), ("rel", _vp), ("res", _vp), ("rd", _vp), ("pr", _vp), ("sp", _vp),
+                        ("np", ctypes.c_int), ("pd", ctypes.POINTER(ctypes.POINTER(_PD))),
+                        ("sf", _vp), ("si", _vp), ("sb", _vp), ("sd", _vp), ("gf", _vp), ("gi", _vp), ("gb", _vp), ("gd", _vp),
+                        ("sh", _vp), ("ud", _vp), ("sr", _vp), ("sde", _vp), ("sm", _vp),
+                    ]
+                _fc.FMOD_System_RegisterDSP.argtypes = [_vp, ctypes.POINTER(_DD), ctypes.POINTER(ctypes.c_uint)]
+                _cb27 = [
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.c_float)(lambda *a: 0),
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.c_int)(lambda *a: 0),
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.c_int)(lambda *a: 0),
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, _vp, ctypes.c_uint)(lambda *a: 0),
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_char_p)(lambda *a: 0),
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)(lambda *a: 0),
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)(lambda *a: 0),
+                    ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, _vpp, ctypes.POINTER(ctypes.c_uint), ctypes.c_char_p)(lambda *a: 0),
+                ]
+                _refs27 = []
+                with tempfile.TemporaryDirectory() as td_rt:
+                    fp_rt = Path(td_rt) / "p2.bank"; fp_rt.write_bytes(p2_27)
+                    fa_rt = Path(td_rt) / "a2.bank"; fa_rt.write_bytes(a2_27)
+                    _t0 = _vp(); _fc.FMOD_System_Create(ctypes.byref(_t0))
+                    _v0 = ctypes.c_uint(); _fc.FMOD_System_GetVersion(_t0, ctypes.byref(_v0)); _fc.FMOD_System_Release(_t0)
+                    _ss = _vp(); _fs.FMOD_Studio_System_Create(ctypes.byref(_ss), _v0.value)
+                    _ls = _vp(); _fs.FMOD_Studio_System_GetLowLevelSystem(_ss, ctypes.byref(_ls))
+                    _fc.FMOD_System_SetOutput(_ls, 2)
+                    _fs.FMOD_Studio_System_Initialize(_ss, 256, 0x00000004, 0, None)
+                    for dnm, pts in (
+                        (b"FMOD Distance Filter", [0, 0, 3]), (b"FMOD Gain", [0, 2]), (b"FMOD Convolution Reverb", [3, 0, 0]),
+                        (b"SMS 4Q", [0] * 10), (b"SMS Slapback", [0] * 12 + [2]), (b"SMS Virtually", [1] + [0] * 9),
+                    ):
+                        pds = (_PD * len(pts))(); pps = (ctypes.POINTER(_PD) * len(pts))()
+                        for i, pt in enumerate(pts):
+                            pds[i].type = pt; pds[i].name = f"p{i}".encode()
+                            if pt == 0: pds[i].u.f.min, pds[i].u.f.max = -1e7, 1e7
+                            elif pt == 1: pds[i].u.i.min, pds[i].u.i.max = -1000, 1000
+                            pps[i] = ctypes.pointer(pds[i])
+                        dd = _DD(sdk=100, name=dnm, ver=0x10000, ni=1, no=1, np=len(pts), pd=pps)
+                        dd.sf, dd.si, dd.sb, dd.sd = [ctypes.cast(c, _vp) for c in _cb27[:4]]
+                        dd.gf, dd.gi, dd.gb, dd.gd = [ctypes.cast(c, _vp) for c in _cb27[4:]]
+                        _h = ctypes.c_uint(0); _fc.FMOD_System_RegisterDSP(_ls, ctypes.byref(dd), ctypes.byref(_h))
+                        _refs27.extend([pds, pps, dd])
+                    _mb, _mbs, _bp, _ba = _vp(), _vp(), _vp(), _vp()
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(vm23.ams2_root / "Audio" / "MasterBank.bank").encode(), 0, ctypes.byref(_mb)) == 0
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(vm23.ams2_root / "Audio" / "MasterBank.strings.bank").encode(), 0, ctypes.byref(_mbs)) == 0
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(fp_rt).encode(), 0, ctypes.byref(_bp)) == 0, "FMOD 1.08 rechazó Player Pass 2!"
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(fa_rt).encode(), 0, ctypes.byref(_ba)) == 0, "FMOD 1.08 rechazó AI Pass 2!"
+                    _fs.FMOD_Studio_Bank_LoadSampleData(_bp); _fs.FMOD_Studio_Bank_LoadSampleData(_ba)
+                    _sp, _sa = ctypes.c_int(-1), ctypes.c_int(-1)
+                    for _ in range(150):
+                        _fs.FMOD_Studio_System_Update(_ss); _fc.FMOD_System_Update(_ls)
+                        _fs.FMOD_Studio_Bank_GetSampleLoadingState(_bp, ctypes.byref(_sp))
+                        _fs.FMOD_Studio_Bank_GetSampleLoadingState(_ba, ctypes.byref(_sa))
+                        if _sp.value == 3 and _sa.value == 3:
+                            break
+                        _time27.sleep(0.005)
+                    assert _sp.value == 3 and _sa.value == 3, f"Sample loading FMOD 1.08 incompleto: P={_sp.value} AI={_sa.value}"
+                    for ev_lbl, ev_g in (
+                        ("P_Huracan_Int", hur_pi27[0]), ("P_Huracan_Ext1", hur_pe27[0]), ("P_Huracan_Ext2", hur_pe27[1]),
+                        ("P_R8_Int", r8_pi27[0]), ("P_R8_Ext1", r8_pe27[0]), ("P_R8_Ext2", r8_pe27[1]),
+                        ("P_GT4_Vanilla", gt4_pi27[0]), ("P_Starter", guid_str_to_bytes(audi_27.event_guids["Starter"])),
+                        ("AI_Huracan_Ext1", hur_ae27[0]), ("AI_R8_Ext1", r8_ae27[0]),
+                    ):
+                        _ed, _ei = _vp(), _vp()
+                        assert _fs.FMOD_Studio_System_GetEventByID(_ss, ev_g, ctypes.byref(_ed)) == 0, f"{ev_lbl} no encontrado"
+                        assert _fs.FMOD_Studio_EventDescription_CreateInstance(_ed, ctypes.byref(_ei)) == 0
+                        _fs.FMOD_Studio_EventInstance_SetParameterValue(_ei, b"rpm", ctypes.c_float(5500.0))
+                        _fs.FMOD_Studio_EventInstance_SetParameterValue(_ei, b"load", ctypes.c_float(1.0))
+                        _fs.FMOD_Studio_EventInstance_SetParameterValue(_ei, b"throttle", ctypes.c_float(1.0))
+                        assert _fs.FMOD_Studio_EventInstance_Start(_ei) == 0
+                        _ps = ctypes.c_int(-1); _mx = 0
+                        for _ in range(20):
+                            _fs.FMOD_Studio_System_Update(_ss); _fc.FMOD_System_Update(_ls)
+                            _fs.FMOD_Studio_EventInstance_GetPlaybackState(_ei, ctypes.byref(_ps))
+                            _ca, _cr = ctypes.c_int(0), ctypes.c_int(0)
+                            _fc.FMOD_System_GetChannelsPlaying(_ls, ctypes.byref(_ca), ctypes.byref(_cr))
+                            _mx = max(_mx, _ca.value)
+                            if _ps.value == 0 and _mx > 0:
+                                break
+                            _time27.sleep(0.005)
+                        assert _ps.value == 0 and _mx > 0, f"FMOD 1.08: {ev_lbl} quedó mudo! ps={_ps.value} ch={_mx}"
+                        _fs.FMOD_Studio_EventInstance_Stop(_ei, 1); _fs.FMOD_Studio_EventInstance_Release(_ei)
+                        for _ in range(4):
+                            _fs.FMOD_Studio_System_Update(_ss); _fc.FMOD_System_Update(_ls)
+                    _fs.FMOD_Studio_System_Release(_ss)
+            del ac_a27, ac_b27, p1_27, a1_27, p2_27, a2_27, p_part27
+            gc.collect()
+            print("   Regresión multi-evento (LIST:EVIT, 2-pass Player+AI simultáneos, partial overwrite, preserve_existing_ai y FMOD 1.08 real) verificada al 100%!")
+
+    print("28. Verificando clasificador de eventos activos/legacy, mapeo por vehículo, auto-enlace EVIB, preview WAV y verificación .csdbin/Bootfiles...")
+    if ams2_root_20.is_dir():
+        from ams2_sound_porter.vanilla_manager import VanillaVehicleManager
+        with tempfile.TemporaryDirectory() as td28:
+            bk28 = Path(td28) / "backups"
+            vm28 = VanillaVehicleManager(ams2_root=ams2_root_20, backup_dir=bk28)
+            vm28.scan_catalog(force=True)
+
+            # A) DBR9 GT1: 1 auto + eventos iterativos legacy
+            v_dbr9 = vm28.get_vehicle_by_id("aston_martin_dbr9_gt1")
+            if v_dbr9 is not None:
+                vm28.load_vehicle_events_info(v_dbr9)
+                st_p = {e.short_name: e.status for e in v_dbr9.player_engine_variants}
+                assert st_p.get("DBR9_GT1_EngineInt_8") == "likely_active", f"DBR9 Int_8 inesperado: {st_p}"
+                assert st_p.get("DBR9_GT1_EngineExt_3") == "likely_active", f"DBR9 Ext_3 inesperado: {st_p}"
+                for leg_name in ("DBR9_GT1_EngineInt", "DBR9_GT1_EngineInt_3", "DBR9_GT1_EngineInt_7", "DBR9_GT1_EngineExt", "DBR9_GT1_EngineExt_2"):
+                    assert st_p.get(leg_name) == "legacy", f"DBR9 {leg_name} debía ser legacy: {st_p}"
+                assert len(v_dbr9.event_vehicle_groups) == 1
+
+            # B) Panoz Esperante GTR-1: EngineInt_8 activo, versiones viejas legacy
+            v_pan = vm28.get_vehicle_by_id("panoz_esperante_gtr-1")
+            if v_pan is not None:
+                vm28.load_vehicle_events_info(v_pan)
+                st_pan = {e.short_name: e.status for e in v_pan.player_engine_variants}
+                assert st_pan.get("Panoz_Esperante_GTR-1_EngineInt_8") == "likely_active", f"Panoz Int_8 inesperado: {st_pan}"
+                assert st_pan.get("Panoz_Esperante_GTR-1_EngineInt_2") == "legacy"
+
+            # C) F_Ultimate_2022: MAIN_Pan + Alp22 activos, V10 candidate, V1..V9 & 2019 legacy, AI_EngineExt sub_event, preview WAV válido
+            v_fu = vm28.get_vehicle_by_id("f_ultimate_f_ultimate_2022")
+            if v_fu is not None:
+                vm28.load_vehicle_events_info(v_fu)
+                st_fu_p = {e.short_name: e.status for e in v_fu.player_engine_variants}
+                assert st_fu_p.get("F_Ultimate22_EngineInt_MAIN_Pan") == "likely_active", f"F_Ult MAIN_Pan inesperado: {st_fu_p}"
+                assert st_fu_p.get("F_Ultimate22_EngineInt_V10") == "candidate", f"F_Ult V10 inesperado: {st_fu_p}"
+                assert st_fu_p.get("F_Ultimate_2024_SHR_EngineExt_Alp22") == "likely_active", f"F_Ult Alp22 inesperado: {st_fu_p}"
+                for leg_n in ("F_Ultimate22_EngineInt_V1", "F_Ultimate22_EngineInt_V8", "F_Ultimate_2019_SHR_EngineInt_Stereo", "F_Ultimate_EngineExt"):
+                    assert st_fu_p.get(leg_n) == "legacy", f"F_Ult {leg_n} debía ser legacy: {st_fu_p}"
+                sub_fu = next((e for e in v_fu.ai_engine_variants if e.short_name == "F_Ultimate_2022_SHR_EngineExt_AI"), None)
+                assert sub_fu is not None and sub_fu.status == "sub_event" and len(sub_fu.evib_parent_guids) >= 2
+                wav_prev = vm28.decode_event_preview_wav(v_fu, v_fu.player_engine_variants[0], max_seconds=2.0)
+                assert wav_prev is not None and wav_prev[0][:4] == b"RIFF" and len(wav_prev[0]) > 4000
+
+            # D) Zytek V8: Zytek_V8_AI_EngineInt_3 clasificado como ai_engine_int (no ai_engine_ext)
+            v_zyt = vm28.get_vehicle_by_id("z_zytek_v8")
+            if v_zyt is not None:
+                vm28.load_vehicle_events_info(v_zyt)
+                zyt_ai = {e.short_name: (e.role, e.status) for e in v_zyt.ai_engine_variants}
+                assert zyt_ai.get("Zytek_V8_AI_EngineInt_3") == ("ai_engine_int", "likely_active"), f"Zytek AI inesperado: {zyt_ai}"
+                assert zyt_ai.get("Zytek_V8_AI_EngineInt") == ("ai_engine_int", "legacy")
+
+            # E) F_USA_2022: grupos Road/Oval, OLD_SYSTEM legacy, expand_evib_parent_guids auto-enlaza padres MAIN/LIVE
+            v_usa = vm28.get_vehicle_by_id("f_usa_f_usa_2022")
+            if v_usa is not None:
+                vm28.load_vehicle_events_info(v_usa)
+                assert len(v_usa.event_vehicle_groups) == 2, f"F_USA_2022 groups inesperados: {v_usa.event_vehicle_groups}"
+                usa_ai_map = {e.short_name: e for e in v_usa.ai_engine_variants}
+                assert usa_ai_map["F_USA_2022_AI_EngineMAIN_OLD_SYSTEM"].status == "legacy"
+                ext_sub = usa_ai_map["F_USA_2022_AI_EngineExt"]
+                assert ext_sub.status == "sub_event"
+                expanded = VanillaVehicleManager.expand_evib_parent_guids(v_usa.ai_engine_variants, {ext_sub.guid_str.lower()})
+                assert usa_ai_map["F_USA_2022_AI_EngineMAIN"].guid_str.lower() in expanded
+                assert usa_ai_map["F_USA_2022_AI_EngineMAIN_LIVE"].guid_str.lower() in expanded
+
+            # F) Audi_V10_GT3: 6 autos + quick-select por auto + ground truth .csdbin desde Bootfiles
+            v_aud = vm28.get_vehicle_by_id("audi_audi_v10_gt3")
+            if v_aud is not None:
+                vm28.load_vehicle_events_info(v_aud)
+                assert len(v_aud.event_vehicle_groups) >= 5, f"Audi groups inesperados: {v_aud.event_vehicle_groups}"
+                sel_p_r8, sel_ai_r8 = VanillaVehicleManager.select_variant_guids_for_vehicle_group(v_aud, "Audi R8 LMS GT3 EVO2")
+                p_names_r8 = {e.short_name for e in v_aud.player_engine_variants if e.guid_str.lower() in sel_p_r8}
+                ai_names_r8 = {e.short_name for e in v_aud.ai_engine_variants if e.guid_str.lower() in sel_ai_r8}
+                assert "Audi_R8_LMS_GT3_EVO2_EngineExt" in p_names_r8
+                assert "Audi_V10_GT3_EngineInt" in p_names_r8, f"Faltó EngineInt compartido para R8 EVO2: {p_names_r8}"
+                assert "Audi_V10_GT3_AI_EngineInt" in ai_names_r8, f"Faltó AI_EngineInt compartido para R8 EVO2: {ai_names_r8}"
+
+            print("   Clasificador activo/legacy, grupos de vehículos, EVIB parent link y preview WAV verificados al 100%!")
+
+    print("29. Verificando exportación de sonido YA modificado como .zip CM-Ready (Edit modified sounds -> Export as .zip)...")
+    if ams2_root_20.is_dir() and AC_BANK_PATH.is_file():
+        import zipfile as _zf29
+        from ams2_sound_porter.porter_engine import export_modified_vanilla_to_mod_zip
+        from ams2_sound_porter.vanilla_manager import VanillaVehicleManager
+
+        with tempfile.TemporaryDirectory() as td29:
+            sbx29 = Path(td29) / "AMS2"
+            bk29 = Path(td29) / "backups"
+            vm_real29 = VanillaVehicleManager(ams2_root=ams2_root_20, backup_dir=bk29)
+            vm_real29.scan_catalog(force=True)
+            v_src29 = vm_real29.get_vehicle_by_id("bmw_m3_gtr")
+            assert v_src29 is not None and v_src29.ai_bank_path is not None
+            rel_p29 = v_src29.bank_path.relative_to(ams2_root_20)
+            rel_a29 = v_src29.ai_bank_path.relative_to(ams2_root_20)
+            (sbx29 / rel_p29).parent.mkdir(parents=True, exist_ok=True)
+            (sbx29 / rel_p29).write_bytes(v_src29.bank_path.read_bytes())
+            (sbx29 / rel_a29).write_bytes(v_src29.ai_bank_path.read_bytes())
+
+            vm29 = VanillaVehicleManager(ams2_root=sbx29, backup_dir=bk29)
+            sv29 = vm29.scan_catalog(force=True)[0]
+            vm29.load_vehicle_events_info(sv29)
+            ac29 = FmodBank(AC_BANK_PATH)
+            p_res29 = build_direct_ported_bank_from_ac(
+                ac_bank=ac29,
+                mod_identifier=sv29.car_name,
+                standalone_guids=False,
+                target_role_guids=sv29.event_guids,
+                target_role_paths=sv29.event_paths,
+                target_bank_guid=sv29.bank_guid or None,
+            )
+            ai_res29 = build_direct_ported_bank_from_ac(
+                ac_bank=ac29,
+                mod_identifier=f"{sv29.car_name}_AI",
+                standalone_guids=False,
+                target_role_guids=sv29.ai_event_guids,
+                target_role_paths=sv29.ai_event_paths,
+                target_bank_guid=sv29.ai_bank_guid or None,
+                is_ai_bank=True,
+                invert_spatial_cone=False,
+            )
+            ok29, _ = vm29.install_sound(sv29, p_res29.bank_bytes, ai_bank_bytes=ai_res29.bank_bytes, audio_scope="full")
+            assert ok29
+
+            z_full29 = Path(td29) / "AMS2_SoundMod_M3_GTR.zip"
+            sum_full29 = export_modified_vanilla_to_mod_zip(z_full29, sv29, ams2_root=sbx29)
+            assert z_full29.is_file() and sum_full29.ai_bank_arc is not None
+            with _zf29.ZipFile(z_full29) as zf:
+                assert set(zf.namelist()) == {
+                    sum_full29.player_bank_arc,
+                    sum_full29.ai_bank_arc,
+                    "UserData/AMS2_Sound_Mods/AMS2_SoundMod_M3_GTR.txt",
+                }
+                assert not verify_fmod_bank_integrity(zf.read(sum_full29.player_bank_arc))
+                assert not verify_fmod_bank_integrity(zf.read(sum_full29.ai_bank_arc))
+
+            # Interior-only modified sound -> excludes _AI.bank
+            sv29.modified_scope = "interior"
+            z_int29 = Path(td29) / "AMS2_SoundMod_M3_GTR_interior.zip"
+            sum_int29 = export_modified_vanilla_to_mod_zip(z_int29, sv29, ams2_root=sbx29)
+            assert sum_int29.ai_bank_arc is None
+            with _zf29.ZipFile(z_int29) as zf:
+                assert set(zf.namelist()) == {
+                    sum_int29.player_bank_arc,
+                    "UserData/AMS2_Sound_Mods/AMS2_SoundMod_M3_GTR_interior.txt",
+                }
+            print("   Exportación directa de sonido YA modificado como .zip CM-Ready (Full e Interior-only) verificada al 100%!")
+
+    print("30. Verificando exportador CM-Ready Vanilla Bank Mod .zip sin Bootfiles (Opción 1: Audio/AMS2/Vehicles/Sort/...)...")
+    if ams2_root_20.is_dir() and AC_BANK_PATH.is_file():
+        import zipfile as _zf30
+        from ams2_sound_porter.porter_engine import export_vanilla_bank_mod_zip, verify_fmod_bank_integrity
+        from ams2_sound_porter.vanilla_manager import VanillaVehicleManager
+
+        # Réplica exacta de OpenSimTools/AMS2CM (ArchiveInstaller + ContainedDirsRootFinder + RootPaths)
+        _AMS2CM_DIRS_AT_ROOT = {
+            "cameras", "characters", "effects", "gui", "pakfiles", "render",
+            "text", "tracks", "userdata", "upgrade", "vehicles",
+        }
+
+        def _ams2cm_resolve_install_paths(zip_path: Path) -> tuple[list[str], dict[str, str | None]]:
+            with _zf30.ZipFile(zip_path) as _z:
+                files = [zi.filename for zi in _z.infolist() if not zi.is_dir()]
+            rel_dirs = {
+                str(Path(f).parent).replace("/", "\\") if "/" in f or "\\" in f else ""
+                for f in files
+            }
+            potentials: set[str] = set()
+            for d in rel_dirs:
+                segs = d.split("\\") if d else [""]
+                until: list[str] = []
+                for s in segs:
+                    if s.lower() in _AMS2CM_DIRS_AT_ROOT:
+                        break
+                    until.append(s)
+                if len(until) < len(segs):
+                    potentials.add("\\".join(until))
+            roots: list[str] = []
+
+            def _get_from_root(p: str) -> str | None:
+                p_norm = p.replace("/", "\\")
+                for r in roots:
+                    if len(r) == 0:
+                        return p_norm
+                    if f"{p_norm}\\".startswith(f"{r}\\"):
+                        return p_norm[len(r) + 1:]
+                return None
+
+            for pot in sorted(potentials):
+                if _get_from_root(pot) is None:
+                    roots.append(pot)
+            return roots, {f: _get_from_root(f) for f in files}
+
+        with tempfile.TemporaryDirectory() as td30:
+            bk30 = Path(td30) / "backups"
+            vm30 = VanillaVehicleManager(ams2_root=ams2_root_20, backup_dir=bk30)
+            vm30.scan_catalog(force=True)
+            ac30 = FmodBank(AC_BANK_PATH)
+
+            # A) F_Ultimate_2022 (multi-evento legacy, Full, Surgical EVIB Proxy)
+            v_fu30 = vm30.get_vehicle_by_id("f_ultimate_f_ultimate_2022")
+            assert v_fu30 is not None
+            vm30.load_vehicle_events_info(v_fu30)
+            z_fu = Path(td30) / "AMS2_SoundMod_F_Ultimate_2022.zip"
+            res_fu = export_vanilla_bank_mod_zip(
+                zip_output_path=z_fu,
+                vehicle=v_fu30,
+                audio_scope="full",
+                event_target_mode="all",
+                direct_ac_bank=ac30,
+                ams2_root=ams2_root_20,
+                backup_dir=bk30,
+            )
+            assert z_fu.is_file() and res_fu.surgical_mode is True and res_fu.preserved_starter is True
+            assert res_fu.player_bank_arc == "Audio/AMS2/Vehicles/Sort/F/F_Ultimate/F_Ultimate_2022.bank"
+            assert res_fu.ai_bank_arc == "Audio/AMS2/Vehicles/Sort/F/F_Ultimate/F_Ultimate_2022_AI.bank"
+            roots_fu, dests_fu = _ams2cm_resolve_install_paths(z_fu)
+            assert roots_fu == [""], f"AMS2CM debía detectar raíz '' y no {roots_fu}"
+            assert dests_fu[res_fu.player_bank_arc] == "Audio\\AMS2\\Vehicles\\Sort\\F\\F_Ultimate\\F_Ultimate_2022.bank"
+            assert dests_fu[res_fu.ai_bank_arc] == "Audio\\AMS2\\Vehicles\\Sort\\F\\F_Ultimate\\F_Ultimate_2022_AI.bank"
+            with _zf30.ZipFile(z_fu) as zf:
+                assert set(zf.namelist()) == {
+                    res_fu.player_bank_arc,
+                    res_fu.ai_bank_arc,
+                    "UserData/AMS2_Sound_Mods/AMS2_SoundMod_F_Ultimate_2022.txt",
+                }
+                fu_p = zf.read(res_fu.player_bank_arc)
+                fu_ai = zf.read(res_fu.ai_bank_arc)
+                assert not verify_fmod_bank_integrity(fu_p)
+                assert not verify_fmod_bank_integrity(fu_ai)
+                assert b"EVIT" in fu_p and b"EVIN" not in fu_p
+
+            # B) Audi_V10_GT3 (banco compartido, Specific events = solo Huracán; R8 queda vanilla)
+            v_aud30 = vm30.get_vehicle_by_id("audi_audi_v10_gt3")
+            assert v_aud30 is not None
+            vm30.load_vehicle_events_info(v_aud30)
+            hur_p30 = {e.guid_str.lower() for e in v_aud30.player_engine_variants if "huracan" in e.short_name.lower()}
+            hur_a30 = {e.guid_str.lower() for e in v_aud30.ai_engine_variants if "huracan" in e.short_name.lower()}
+            z_aud30 = Path(td30) / "AMS2_SoundMod_Audi_Huracan.zip"
+            res_aud30 = export_vanilla_bank_mod_zip(
+                zip_output_path=z_aud30,
+                vehicle=v_aud30,
+                audio_scope="full",
+                event_target_mode="specific",
+                selected_player_event_guids=hur_p30,
+                selected_ai_event_guids=hur_a30,
+                direct_ac_bank=ac30,
+                ams2_root=ams2_root_20,
+                backup_dir=bk30,
+            )
+            assert res_aud30.replaced_player_events == len(hur_p30)
+            roots_aud, dests_aud = _ams2cm_resolve_install_paths(z_aud30)
+            assert roots_aud == [""], f"AMS2CM debía detectar raíz '' y no {roots_aud}"
+            assert dests_aud[res_aud30.player_bank_arc] == res_aud30.player_bank_arc.replace("/", "\\")
+            with _zf30.ZipFile(z_aud30) as zf:
+                aud_p30 = zf.read(res_aud30.player_bank_arc)
+                assert not verify_fmod_bank_integrity(aud_p30)
+                fb_aud30 = FmodBank(raw=aud_p30)
+                ev_map30 = {e.guid_str.lower(): e for e in fb_aud30.events}
+                hur_ev = ev_map30[next(iter(hur_p30))]
+                assert any("z4gt3" in s.lower() for s in hur_ev.linked_samples)
+
+            # C) BMW_M3_GTR (Interior only -> NO incluye _AI.bank en el .zip, Exterior queda vanilla)
+            v_m330 = vm30.get_vehicle_by_id("bmw_m3_gtr")
+            assert v_m330 is not None
+            vm30.load_vehicle_events_info(v_m330)
+            z_m330 = Path(td30) / "AMS2_SoundMod_M3_GTR_interior.zip"
+            res_m330 = export_vanilla_bank_mod_zip(
+                zip_output_path=z_m330,
+                vehicle=v_m330,
+                audio_scope="interior",
+                direct_ac_bank=ac30,
+                ams2_root=ams2_root_20,
+                backup_dir=bk30,
+            )
+            assert res_m330.ai_bank_arc is None
+            roots_m3, dests_m3 = _ams2cm_resolve_install_paths(z_m330)
+            assert roots_m3 == [""], f"AMS2CM debía detectar raíz '' y no {roots_m3}"
+            assert dests_m3[res_m330.player_bank_arc] == res_m330.player_bank_arc.replace("/", "\\")
+            with _zf30.ZipFile(z_m330) as zf:
+                assert set(zf.namelist()) == {
+                    res_m330.player_bank_arc,
+                    "UserData/AMS2_Sound_Mods/AMS2_SoundMod_M3_GTR_interior.txt",
+                }
+                m3_p30 = zf.read(res_m330.player_bank_arc)
+                assert not verify_fmod_bank_integrity(m3_p30)
+                fb_m330 = FmodBank(raw=m3_p30)
+                ev_m330 = {e.guid_str.lower(): e for e in fb_m330.events}
+                assert any("z4gt3" in s.lower() for s in ev_m330[v_m330.event_guids["EngineInt"].lower()].linked_samples)
+                assert any("m3gtr_ext_" in s.lower() for s in ev_m330[v_m330.event_guids["EngineExt"].lower()].linked_samples)
+
+            print("   Exportador CM-Ready Vanilla Bank Mod .zip sin Bootfiles (raíz AMS2CM anclada en '', F_Ultimate_2022 EVIB Proxy, Audi Huracán específico y M3 GTR Interior-only) verificado al 100%!")
+
+    print("31. Verificando sanitización de plugins FMOD no soportados por AMS2 (FMOD Transceiver en Alpine A424 + VRC Arden / RSS A525)...")
+    arden_bank_31 = Path(r"D:\SteamLibrary\steamapps\common\assettocorsa\content\cars\vrc_pt_2024_arden\sfx\vrc_pt_2024_arden.bank")
+    a525_bank_31 = Path(r"D:\SteamLibrary\steamapps\common\assettocorsa\content\cars\rss_alpine_a525\sfx\rss_alpine_a525.bank")
+    if ams2_root_20.is_dir() and arden_bank_31.is_file():
+        import zipfile as _zf31
+        from ams2_sound_porter.porter_engine import export_vanilla_bank_mod_zip
+        from ams2_sound_porter.vanilla_manager import VanillaVehicleManager
+
+        with tempfile.TemporaryDirectory() as td31:
+            bk31 = Path(td31) / "backups"
+            vm31 = VanillaVehicleManager(ams2_root=ams2_root_20, backup_dir=bk31)
+            vm31.scan_catalog(force=True)
+            v_a424 = vm31.get_vehicle_by_id("alpine_a424")
+            assert v_a424 is not None
+            vm31.load_vehicle_events_info(v_a424)
+
+            for src_lbl, src_bp in [("vrc_pt_2024_arden", arden_bank_31), ("rss_alpine_a525", a525_bank_31)]:
+                if not src_bp.is_file():
+                    continue
+                assert b"FMOD Transceiver" in src_bp.read_bytes(), f"{src_lbl} debía contener FMOD Transceiver en origen"
+                g_txt = src_bp.parent / "GUIDs.txt"
+                lib31 = SourceAudioLibrary.from_bank(src_bp, guids_path=(g_txt if g_txt.is_file() else None))
+                assert lib31.fmod_bank is not None
+                z31 = Path(td31) / f"AMS2_SoundMod_A424_{src_lbl}.zip"
+                res31 = export_vanilla_bank_mod_zip(
+                    zip_output_path=z31,
+                    vehicle=v_a424,
+                    audio_scope="full",
+                    direct_ac_bank=lib31.fmod_bank,
+                    library=lib31,
+                    ams2_root=ams2_root_20,
+                    backup_dir=bk31,
+                )
+                assert z31.is_file() and res31.ai_bank_arc is not None
+                with _zf31.ZipFile(z31) as zf:
+                    p31 = zf.read(res31.player_bank_arc)
+                    a31 = zf.read(res31.ai_bank_arc)
+                assert b"FMOD Transceiver" not in p31, f"FMOD Transceiver sobrevivió en Player .bank ({src_lbl})!"
+                assert b"FMOD Transceiver" not in a31, f"FMOD Transceiver sobrevivió en AI .bank ({src_lbl})!"
+                assert not verify_fmod_bank_integrity(p31), f"Integridad Player falló ({src_lbl}): {verify_fmod_bank_integrity(p31)}"
+                assert not verify_fmod_bank_integrity(a31), f"Integridad AI falló ({src_lbl}): {verify_fmod_bank_integrity(a31)}"
+                # Sin doble injerto de Starter (debe tener <= 3 subbancos en Player, no 4)
+                assert len(FmodBank(raw=p31).subbanks) <= 3, "Starter duplicado en export_vanilla_bank_mod_zip!"
+
+                # Verificación en runtime real FMOD Studio 1.08 (carga simultánea Player + AI + reproducción activa)
+                ac_dll_dir31 = Path(r"D:\SteamLibrary\steamapps\common\assettocorsa")
+                if src_lbl == "vrc_pt_2024_arden" and (ac_dll_dir31 / "fmod64.dll").is_file() and (ac_dll_dir31 / "fmodstudio64.dll").is_file():
+                    import ctypes, os, time as _time31
+                    os.add_dll_directory(str(ac_dll_dir31))
+                    _fc = ctypes.WinDLL(str(ac_dll_dir31 / "fmod64.dll"))
+                    _fs = ctypes.WinDLL(str(ac_dll_dir31 / "fmodstudio64.dll"))
+                    _vp, _vpp = ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+                    _fc.FMOD_System_Create.argtypes = [_vpp]
+                    _fc.FMOD_System_GetVersion.argtypes = [_vp, ctypes.POINTER(ctypes.c_uint)]
+                    _fc.FMOD_System_Release.argtypes = [_vp]
+                    _fc.FMOD_System_SetOutput.argtypes = [_vp, ctypes.c_int]
+                    _fc.FMOD_System_Update.argtypes = [_vp]
+                    _fc.FMOD_System_GetChannelsPlaying.argtypes = [_vp, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+                    _fs.FMOD_Studio_System_Create.argtypes = [_vpp, ctypes.c_uint]
+                    _fs.FMOD_Studio_System_GetLowLevelSystem.argtypes = [_vp, _vpp]
+                    _fs.FMOD_Studio_System_Initialize.argtypes = [_vp, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, _vp]
+                    _fs.FMOD_Studio_System_LoadBankFile.argtypes = [_vp, ctypes.c_char_p, ctypes.c_uint, _vpp]
+                    _fs.FMOD_Studio_System_Update.argtypes = [_vp]
+                    _fs.FMOD_Studio_System_Release.argtypes = [_vp]
+                    _fs.FMOD_Studio_Bank_LoadSampleData.argtypes = [_vp]
+                    _fs.FMOD_Studio_Bank_GetSampleLoadingState.argtypes = [_vp, ctypes.POINTER(ctypes.c_int)]
+                    _fs.FMOD_Studio_System_GetEventByID.argtypes = [_vp, ctypes.c_char_p, _vpp]
+                    _fs.FMOD_Studio_EventDescription_CreateInstance.argtypes = [_vp, _vpp]
+                    _fs.FMOD_Studio_EventInstance_SetParameterValue.argtypes = [_vp, ctypes.c_char_p, ctypes.c_float]
+                    _fs.FMOD_Studio_EventInstance_Start.argtypes = [_vp]
+                    _fs.FMOD_Studio_EventInstance_GetPlaybackState.argtypes = [_vp, ctypes.POINTER(ctypes.c_int)]
+                    _fs.FMOD_Studio_EventInstance_Stop.argtypes = [_vp, ctypes.c_int]
+                    _fs.FMOD_Studio_EventInstance_Release.argtypes = [_vp]
+
+                    class _PD_F31(ctypes.Structure): _fields_ = [("min", ctypes.c_float), ("max", ctypes.c_float), ("defaultval", ctypes.c_float), ("mapping", ctypes.c_byte * 40)]
+                    class _PD_I31(ctypes.Structure): _fields_ = [("min", ctypes.c_int), ("max", ctypes.c_int), ("defaultval", ctypes.c_int), ("goestoinf", ctypes.c_int), ("valuenames", _vp)]
+                    class _PD_B31(ctypes.Structure): _fields_ = [("defaultval", ctypes.c_int), ("valuenames", _vp)]
+                    class _PD_D31(ctypes.Structure): _fields_ = [("datatype", ctypes.c_int)]
+                    class _PD_U31(ctypes.Union): _fields_ = [("f", _PD_F31), ("i", _PD_I31), ("b", _PD_B31), ("d", _PD_D31)]
+                    class _PD31(ctypes.Structure): _fields_ = [("type", ctypes.c_int), ("name", ctypes.c_char * 16), ("label", ctypes.c_char * 16), ("desc", ctypes.c_char_p), ("u", _PD_U31)]
+                    class _DD31(ctypes.Structure):
+                        _fields_ = [
+                            ("sdk", ctypes.c_uint), ("name", ctypes.c_char * 32), ("ver", ctypes.c_uint), ("ni", ctypes.c_int), ("no", ctypes.c_int),
+                            ("c", _vp), ("rel", _vp), ("res", _vp), ("rd", _vp), ("pr", _vp), ("sp", _vp),
+                            ("np", ctypes.c_int), ("pd", ctypes.POINTER(ctypes.POINTER(_PD31))),
+                            ("sf", _vp), ("si", _vp), ("sb", _vp), ("sd", _vp), ("gf", _vp), ("gi", _vp), ("gb", _vp), ("gd", _vp),
+                            ("sh", _vp), ("ud", _vp), ("sr", _vp), ("sde", _vp), ("sm", _vp),
+                        ]
+                    _fc.FMOD_System_RegisterDSP.argtypes = [_vp, ctypes.POINTER(_DD31), ctypes.POINTER(ctypes.c_uint)]
+                    _cb31 = [
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.c_float)(lambda *a: 0),
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.c_int)(lambda *a: 0),
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.c_int)(lambda *a: 0),
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, _vp, ctypes.c_uint)(lambda *a: 0),
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_char_p)(lambda *a: 0),
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)(lambda *a: 0),
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p)(lambda *a: 0),
+                        ctypes.CFUNCTYPE(ctypes.c_int, _vp, ctypes.c_int, _vpp, ctypes.POINTER(ctypes.c_uint), ctypes.c_char_p)(lambda *a: 0),
+                    ]
+                    _refs31 = []
+                    fp31 = Path(td31) / "A424.bank"; fp31.write_bytes(p31)
+                    fa31 = Path(td31) / "A424_AI.bank"; fa31.write_bytes(a31)
+                    _t0 = _vp(); _fc.FMOD_System_Create(ctypes.byref(_t0))
+                    _v0 = ctypes.c_uint(); _fc.FMOD_System_GetVersion(_t0, ctypes.byref(_v0)); _fc.FMOD_System_Release(_t0)
+                    _ss = _vp(); _fs.FMOD_Studio_System_Create(ctypes.byref(_ss), _v0.value)
+                    _ls = _vp(); _fs.FMOD_Studio_System_GetLowLevelSystem(_ss, ctypes.byref(_ls))
+                    _fc.FMOD_System_SetOutput(_ls, 2)
+                    _fs.FMOD_Studio_System_Initialize(_ss, 256, 0x00000004, 0, None)
+                    for dnm, pts in (
+                        (b"FMOD Distance Filter", [0, 0, 3]), (b"FMOD Gain", [0, 2]), (b"FMOD Convolution Reverb", [3, 0, 0]),
+                        (b"SMS 4Q", [0] * 10), (b"SMS Slapback", [0] * 12 + [2]), (b"SMS Virtually", [1] + [0] * 9),
+                    ):
+                        pds = (_PD31 * len(pts))(); pps = (ctypes.POINTER(_PD31) * len(pts))()
+                        for i, pt in enumerate(pts):
+                            pds[i].type = pt; pds[i].name = f"p{i}".encode()
+                            if pt == 0: pds[i].u.f.min, pds[i].u.f.max = -1e7, 1e7
+                            elif pt == 1: pds[i].u.i.min, pds[i].u.i.max = -1000, 1000
+                            pps[i] = ctypes.pointer(pds[i])
+                        dd = _DD31(sdk=100, name=dnm, ver=0x10000, ni=1, no=1, np=len(pts), pd=pps)
+                        dd.sf, dd.si, dd.sb, dd.sd = [ctypes.cast(c, _vp) for c in _cb31[:4]]
+                        dd.gf, dd.gi, dd.gb, dd.gd = [ctypes.cast(c, _vp) for c in _cb31[4:]]
+                        _h = ctypes.c_uint(0); _fc.FMOD_System_RegisterDSP(_ls, ctypes.byref(dd), ctypes.byref(_h))
+                        _refs31.extend([pds, pps, dd])
+                    _mb, _mbs, _bp, _ba = _vp(), _vp(), _vp(), _vp()
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(ams2_root_20 / "Audio" / "MasterBank.bank").encode(), 0, ctypes.byref(_mb)) == 0
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(ams2_root_20 / "Audio" / "MasterBank.strings.bank").encode(), 0, ctypes.byref(_mbs)) == 0
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(fp31).encode(), 0, ctypes.byref(_bp)) == 0
+                    assert _fs.FMOD_Studio_System_LoadBankFile(_ss, str(fa31).encode(), 0, ctypes.byref(_ba)) == 0
+                    _fs.FMOD_Studio_Bank_LoadSampleData(_bp); _fs.FMOD_Studio_Bank_LoadSampleData(_ba)
+                    _sp, _sa = ctypes.c_int(-1), ctypes.c_int(-1)
+                    for _ in range(150):
+                        _fs.FMOD_Studio_System_Update(_ss); _fc.FMOD_System_Update(_ls)
+                        _fs.FMOD_Studio_Bank_GetSampleLoadingState(_bp, ctypes.byref(_sp))
+                        _fs.FMOD_Studio_Bank_GetSampleLoadingState(_ba, ctypes.byref(_sa))
+                        if _sp.value == 3 and _sa.value == 3:
+                            break
+                        _time31.sleep(0.005)
+                    assert _sp.value == 3 and _sa.value == 3
+                    for ev_lbl, ev_gs in (
+                        ("P_Int", v_a424.event_guids["EngineInt"]),
+                        ("P_Ext", v_a424.event_guids["EngineExt"]),
+                        ("P_Starter", v_a424.event_guids["Starter"]),
+                        ("AI_Int", v_a424.ai_event_guids["ai_engine_int"]),
+                        ("AI_MAIN", v_a424.ai_event_guids["ai_engine_main"]),
+                        ("AI_LIVE", v_a424.ai_event_guids["ai_engine_live"]),
+                    ):
+                        _ed, _ei = _vp(), _vp()
+                        assert _fs.FMOD_Studio_System_GetEventByID(_ss, guid_str_to_bytes(ev_gs), ctypes.byref(_ed)) == 0
+                        assert _fs.FMOD_Studio_EventDescription_CreateInstance(_ed, ctypes.byref(_ei)) == 0
+                        _fs.FMOD_Studio_EventInstance_SetParameterValue(_ei, b"rpm", ctypes.c_float(5500.0))
+                        _fs.FMOD_Studio_EventInstance_SetParameterValue(_ei, b"throttle", ctypes.c_float(1.0))
+                        assert _fs.FMOD_Studio_EventInstance_Start(_ei) == 0
+                        _ps = ctypes.c_int(-1); _mx = 0
+                        for _ in range(25):
+                            _fs.FMOD_Studio_System_Update(_ss); _fc.FMOD_System_Update(_ls)
+                            _fs.FMOD_Studio_EventInstance_GetPlaybackState(_ei, ctypes.byref(_ps))
+                            _ca, _cr = ctypes.c_int(0), ctypes.c_int(0)
+                            _fc.FMOD_System_GetChannelsPlaying(_ls, ctypes.byref(_ca), ctypes.byref(_cr))
+                            _mx = max(_mx, _ca.value)
+                            if _ps.value == 0 and _mx > 0:
+                                break
+                            _time31.sleep(0.005)
+                        assert _ps.value == 0 and _mx > 0, f"A424 {ev_lbl} mudo en FMOD 1.08! ps={_ps.value} ch={_mx}"
+                        _fs.FMOD_Studio_EventInstance_Stop(_ei, 1); _fs.FMOD_Studio_EventInstance_Release(_ei)
+                    _fs.FMOD_Studio_System_Release(_ss)
+            print("   Sanitización de plugins FMOD no soportados por AMS2 (FMOD Transceiver -> FMOD Gain 0 dB en Alpine A424 + VRC Arden / RSS A525) verificada al 100%!")
+
     print("\nTODAS LAS PRUEBAS DEL MOTOR PASARON AL 100%!")
 
 

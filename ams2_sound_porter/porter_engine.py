@@ -5,7 +5,9 @@ import bisect
 import hashlib
 import json
 import math
+import re
 import struct
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -4057,6 +4059,7 @@ def apply_band_edits_to_bank(
         silence_wav_guids=silence_wav_guids,
         unmute_wav_guids=unmute_wav_guids,
     )
+    patched_proj_body = _sanitize_unsupported_pefx_in_proj(patched_proj_body)
 
     final_fsb_blobs = [bytearray(sb.raw_fsb_bytes) for sb in bank.subbanks]
     _apply_custom_wav_replacements_to_subbanks(bank, final_fsb_blobs, custom_wav_replacements)
@@ -5245,7 +5248,7 @@ def _build_evib_proxy_event_chunks(
     else:
         prps_body = b""
     evin_full = _riff_list(
-        b"EVIN",
+        b"EVIT",
         _riff_chunk(b"EVIB", evib_pay) + _riff_chunk(b"INST", inst_pay) + _riff_list(b"PRPS", prps_body),
     )
     _add(b"EVIS", evib_g, evin_full)
@@ -5328,6 +5331,7 @@ def graft_ac_into_native_bank_surgical(
     mod_identifier: str = "custom_mod",
     seed_tag: str = "surgical",
     ai_live_guids: set[bytes] | None = None,
+    original_native_bank: FmodBank | None = None,
 ) -> tuple[bytes, dict[str, bytes | None]]:
     """Opción C: Injerta quirúrgicamente eventos de AC dentro de un .bank nativo de AMS2 con proxies EVIB.
 
@@ -5395,6 +5399,16 @@ def graft_ac_into_native_bank_surgical(
     }
 
     native_profiles = _inspect_native_event_profiles(native_proj, native_tables, native_panners=native_panners)
+    if original_native_bank is not None and original_native_bank is not native_bank:
+        orig_proj = b""
+        for cid, ps, pe, _ in iter_riff_chunks(original_native_bank.raw, 12, len(original_native_bank.raw)):
+            if cid == b"LIST" and original_native_bank.raw[ps : ps + 4] == b"PROJ":
+                orig_proj = original_native_bank.raw[ps + 4 : pe]
+                break
+        if orig_proj:
+            orig_tables = list(_iter_proj_table_items(orig_proj))
+            orig_profiles = _inspect_native_event_profiles(orig_proj, orig_tables, native_panners=native_panners)
+            native_profiles.update(orig_profiles)
     native_exported = _extract_bnki_exported_event_guids(native_proj, native_tmap.get(b"EVTS", ()))
     if not native_exported:
         nat_evib_tgts = _collect_evib_targets(native_proj)
@@ -5543,6 +5557,22 @@ def graft_ac_into_native_bank_surgical(
             flags=AI_EVENT_STEAL_VIRTUALIZE,
         )
         ext_spatializer_template = _hoist_3d_spatializer_from_ac_items(ac_items_by_table, final_ac_ext_guid)
+        if ext_spatializer_template is None:
+            # Fallback (p.ej. al re-sincronizar IA desde un Player.bank cuyo NST ya tuvo su Spatializer 3D elevado):
+            # buscar un Spatializer 3D válido (BEFX tipo 27, panBlend>0.5) en ported_tables o native_tables.
+            for src_tbls in (ported_tables, native_tables):
+                for _bk, bf, _bb, bp in dict(src_tbls).get(b"BEFX", ()):
+                    if len(bp) >= 24 and struct.unpack_from("<I", bp, 20)[0] == 27:
+                        for sc, sps, spe, _ in iter_riff_chunks(bf, 12, len(bf)):
+                            if sc == b"PMEF" and spe - sps >= 12:
+                                pm = _parse_pmef_param_offsets(bf[sps:spe])
+                                if 17 in pm and pm[17][0] == 0 and float(pm[17][2]) > 0.5:
+                                    ext_spatializer_template = bf
+                                    break
+                        if ext_spatializer_template is not None:
+                            break
+                if ext_spatializer_template is not None:
+                    break
 
     # Sintetizar proxies EVIB livianos para roles multi-destino
     proxy_items_by_table: dict[bytes, list[tuple[bytes, bytes]]] = {}
@@ -5761,6 +5791,124 @@ def graft_ac_into_native_bank_surgical(
     return out_bytes, meta
 
 
+# Lista blanca exacta de plugins DSP FMOD / SMS compilados en AMS2AVX.exe.
+# Cualquier PEFB fuera de esta lista (p. ej. "FMOD Transceiver" usado por mods AC como
+# vrc_pt_2024_arden o rss_alpine_a525) provoca FMOD_ERR_PLUGIN_MISSING (54) al cargar el .bank
+# en AMS2, dejando el vehículo completamente mudo.
+_AMS2_SUPPORTED_PEFB_PLUGINS: frozenset[str] = frozenset({
+    "FMOD 3-EQ",
+    "FMOD 3D Object Pan",
+    "FMOD Channel Mix",
+    "FMOD Chorus",
+    "FMOD Compressor",
+    "FMOD Convolution Reverb",
+    "FMOD Delay",
+    "FMOD Distance Filter",
+    "FMOD Distortion",
+    "FMOD Echo",
+    "FMOD Envelope Follower",
+    "FMOD FFT",
+    "FMOD Fader",
+    "FMOD Flange",
+    "FMOD Gain",
+    "FMOD Highpass",
+    "FMOD Highpass Simple",
+    "FMOD Limiter",
+    "FMOD Loudness Meter",
+    "FMOD Lowpass",
+    "FMOD Lowpass Simple",
+    "FMOD Normalize",
+    "FMOD Oscillator",
+    "FMOD Pan",
+    "FMOD Panner",
+    "FMOD ParamEQ",
+    "FMOD Pitch Shifter",
+    "FMOD Return",
+    "FMOD Reverb",
+    "FMOD Send",
+    "FMOD Tremolo",
+    "SMS 4Q",
+    "SMS Delay ER",
+    "SMS Diffuser",
+    "SMS Exhausted",
+    "SMS Fuzzy",
+    "SMS Kaibosh",
+    "SMS Slapback",
+    "SMS Sub Harm",
+    "SMS Synth",
+    "SMS Trem",
+    "SMS Virtually",
+})
+
+
+def _extract_pefb_plugin_name(bpay: bytes) -> str | None:
+    if len(bpay) < 23:
+        return None
+    nlen = struct.unpack_from("<H", bpay, 20)[0]
+    if nlen <= 0 or 22 + nlen > len(bpay):
+        return None
+    return bpay[22 : 22 + nlen].decode("latin1", errors="ignore").rstrip("\x00")
+
+
+def _sanitize_unsupported_pefx_in_proj(proj_body: bytes) -> bytes:
+    """Reemplaza cualquier plugin DSP PEFB no compilado en AMS2AVX.exe (ej. FMOD Transceiver)
+    por un FMOD Gain transparente de 0.0 dB preservando el GUID exacto del efecto.
+
+    Evita que FMOD Studio en AMS2 aborte la carga del .bank con FMOD_ERR_PLUGIN_MISSING (54)
+    sin alterar las cadenas de efectos BUS ni las tablas ordenadas de PROJ.
+    """
+    if b"PEFB" not in proj_body:
+        return proj_body
+
+    changed = False
+    out = bytearray()
+    for cid, ps, pe, pos in iter_riff_chunks(proj_body, 0, len(proj_body)):
+        pad_end = pe + ((pe - ps) & 1)
+        if cid != b"LIST" or proj_body[ps : ps + 4] != b"PEFX":
+            out += proj_body[pos:pad_end]
+            continue
+
+        pefx_inner = bytearray(b"PEFX")
+        for c2, p2, e2, pos2 in iter_riff_chunks(proj_body, ps + 4, pe):
+            pad2 = e2 + ((e2 - p2) & 1)
+            if c2 != b"LIST" or proj_body[p2 : p2 + 4] != b"PEFF":
+                pefx_inner += proj_body[pos2:pad2]
+                continue
+
+            pefb_pay = b""
+            for c3, p3, e3, _ in iter_riff_chunks(proj_body, p2 + 4, e2):
+                if c3 == b"PEFB":
+                    pefb_pay = proj_body[p3:e3]
+                    break
+
+            p_name = _extract_pefb_plugin_name(pefb_pay)
+            if p_name and p_name not in _AMS2_SUPPORTED_PEFB_PLUGINS:
+                gain_name = b"FMOD Gain"
+                new_pefb = (
+                    bytes(pefb_pay[0:20])
+                    + struct.pack("<H", len(gain_name))
+                    + gain_name
+                    + b"\x00\x00\x00"
+                )
+                # 2 params: param 0 = float 0.0 dB (unity gain), param 1 = bool False (not inverted)
+                new_pmef = struct.pack("<IIfIB", 2, 0, 0.0, 2, 0)
+                new_peff = _riff_chunk(
+                    b"LIST",
+                    b"PEFF"
+                    + _riff_chunk(b"PEFB", new_pefb)
+                    + _riff_chunk(b"PMEF", new_pmef)
+                    + _riff_chunk(b"LIST", b"PRPS"),
+                )
+                pefx_inner += new_peff
+                changed = True
+            else:
+                pefx_inner += proj_body[pos2:pad2]
+
+        out += _riff_chunk(b"LIST", bytes(pefx_inner))
+
+    return bytes(out) if changed else proj_body
+
+
 def verify_fmod_bank_integrity(
     bank_bytes: bytes,
     expected_exported_guids: set[bytes] | None = None,
@@ -5787,13 +5935,77 @@ def verify_fmod_bank_integrity(
     tmap = dict(tables)
     all_keys: set[bytes] = set()
 
+    # Validar etiquetas RIFF exactas por tabla (FMOD Studio 1.08 rechaza el banco entero con
+    # FMOD_ERR_FILE_BAD si una entrada tiene 4CC incorrecto, p.ej. LIST:EVIN en lugar de LIST:EVIT)
+    expected_item_tags: dict[bytes, tuple[bytes, ...]] = {
+        b"EVTS": (b"LIST:EVNT",),
+        b"EVIS": (b"LIST:EVIT",),
+        b"WAIS": (b"LIST:WAIT",),
+        b"MUIS": (b"LIST:MUIT",),
+        b"SPIS": (b"LIST:SPIT",),
+        b"IBSS": (b"LIST:IBUS",),
+        b"MBSS": (b"LIST:MBUS",),
+        b"GBSS": (b"LIST:GBUS",),
+        b"RBSS": (b"LIST:RBUS",),
+        b"TLNS": (b"LIST:TMLN",),
+        b"PMLS": (b"LIST:PMLO",),
+        b"PRMS": (b"LIST:PARM",),
+        b"BEFX": (b"LIST:BEFF",),
+        b"PEFX": (b"LIST:PEFF",),
+        b"SEFX": (b"LIST:SEFF",),
+        b"SCFX": (b"SCEF", b"LIST:SCFF"),
+        b"SNPS": (b"LIST:SNAP",),
+        b"WAVS": (b"WAV ",),
+        b"CTRS": (b"CTRL",),
+        b"CRVS": (b"CURV",),
+        b"MPGS": (b"MAP ",),
+        b"MODS": (b"MODU",),
+    }
+
     for lt, items in tables:
         ks = [k for k, _, _, _ in items]
         if len(ks) != len(set(ks)):
             errors.append(f"Claves duplicadas en tabla {lt.decode('latin1')}")
         if lt != b"EVTS" and ks != sorted(ks):
             errors.append(f"Tabla {lt.decode('latin1')} desordenada")
+        exp_tags = expected_item_tags.get(lt)
+        if exp_tags:
+            for k, full, _, _ in items:
+                if len(full) >= 12 and full[:4] == b"LIST":
+                    got_tag = b"LIST:" + bytes(full[8:12])
+                else:
+                    got_tag = bytes(full[:4])
+                if got_tag not in exp_tags:
+                    errors.append(
+                        f"Etiqueta RIFF inválida en tabla {lt.decode('latin1')}: "
+                        f"esperado {[t.decode('latin1') for t in exp_tags]}, obtenido {got_tag.decode('latin1')} "
+                        f"({bytes_to_guid_str(k)})"
+                    )
+                    break
+        if lt == b"PEFX":
+            for k, _full, _base, bpay in items:
+                p_name = _extract_pefb_plugin_name(bpay)
+                if p_name and p_name not in _AMS2_SUPPORTED_PEFB_PLUGINS:
+                    errors.append(
+                        f"Plugin FMOD no soportado por AMS2 en PEFX: '{p_name}' ({bytes_to_guid_str(k)})"
+                    )
+                    break
         all_keys.update(ks)
+
+    # Verificar coherencia LCNT en cada tabla LIST de PROJ
+    for cid, ps, pe, _ in iter_riff_chunks(proj, 0, len(proj)):
+        if cid != b"LIST" or pe - ps < 4:
+            continue
+        lt = bytes(proj[ps : ps + 4])
+        declared_lcnt: int | None = None
+        actual_cnt = 0
+        for ic, ips, ipe, _ in iter_riff_chunks(proj, ps + 4, pe):
+            if ic == b"LCNT" and ipe - ips >= 4:
+                declared_lcnt = struct.unpack_from("<I", proj, ips)[0]
+            else:
+                actual_cnt += 1
+        if declared_lcnt is not None and declared_lcnt != actual_cnt:
+            errors.append(f"LCNT inconsistente en tabla {lt.decode('latin1')}: declarado={declared_lcnt}, real={actual_cnt}")
 
     bnki_exp = -1
     for cid, ps, pe, _ in iter_riff_chunks(proj, 0, len(proj)):
@@ -5846,6 +6058,12 @@ def verify_fmod_bank_integrity(
                 ]
                 if pids != sorted(pids):
                     errors.append(f"EVIN {bytes_to_guid_str(k)} tiene PRPS desordenados por prop_id")
+
+    # Verificar WAIB -> WAVS
+    wavs_set = {k for k, _, _, _ in tmap.get(b"WAVS", ())}
+    for k, _, _, bpay in tmap.get(b"WAIS", ()):
+        if len(bpay) >= 32 and bytes(bpay[16:32]) != b"\x00" * 16 and bytes(bpay[16:32]) not in wavs_set:
+            errors.append(f"WAIB {bytes_to_guid_str(k)} apunta a WAV inexistente")
 
     # Verificar límites de sub-bancos/muestras en WAVS y alineación 32B
     try:
@@ -7325,6 +7543,9 @@ def build_direct_ported_bank_from_ac(
                 ext_event_profiles=ext_loudness_profiles,
             )
 
+    # Sanitizar plugins DSP no compilados en AMS2AVX.exe (p. ej. "FMOD Transceiver" en VRC/RSS)
+    patched_proj_body = _sanitize_unsupported_pefx_in_proj(patched_proj_body)
+
     codec_label = "Nativo AC (Transmutación Directa Sin Donante)"
     if cached_fsb_blobs is not None and len(cached_fsb_blobs) == len(ac_bank.subbanks):
         final_fsb_blobs = [bytearray(b) for b in cached_fsb_blobs]
@@ -7943,4 +8164,587 @@ def export_ams2_mod_package(
         bank_result=bank_res,
         ai_bank_file=ai_bank_file,
         ai_bank_result=ai_bank_res,
+    )
+
+
+@dataclass
+class VanillaBankModZipSummary:
+    """Resumen del paquete `.zip` listo para AMS2CM / Rocky CM / JSGME sin Bootfiles (Opción 1)."""
+    zip_path: Path
+    vehicle_display_name: str
+    audio_scope: str
+    surgical_mode: bool
+    event_target_mode: str
+    player_bank_arc: str
+    ai_bank_arc: str | None
+    zip_entries: list[str]
+    preserved_starter: bool
+    replaced_player_events: int
+    replaced_ai_events: int
+
+
+def export_vanilla_bank_mod_zip(
+    zip_output_path: Path,
+    vehicle: Any,
+    audio_scope: str = "full",
+    event_target_mode: str = "all",
+    selected_player_event_guids: set[str] | None = None,
+    selected_ai_event_guids: set[str] | None = None,
+    direct_ac_bank: FmodBank | None = None,
+    donor: FmodBank | None = None,
+    mappings: list[SlotMappingConfig] | None = None,
+    library: SourceAudioLibrary | None = None,
+    ams2_root: Path | None = None,
+    backup_dir: Path | None = None,
+    rpm_bands: list[RpmBandConfig] | None = None,
+    ai_rpm_bands: list[RpmBandConfig] | None = None,
+    throttle_cut: ThrottleCutConfig | None = None,
+    mute_pops: bool = True,
+    invert_spatial_cone: bool = True,
+    sync_autopitch: bool = True,
+    output_codec_mode: int = FSB5_MODE_PCM16,
+    build_ai_bank: bool = True,
+) -> VanillaBankModZipSummary:
+    """Exporta un paquete `.zip` para AMS2CM / Rocky CM / JSGME (Opción 1: SIN Bootfiles).
+
+    Empaqueta los bancos FMOD procesados directamente en sus rutas sueltas nativas:
+      - `Audio/AMS2/Vehicles/Sort/.../<Auto>.bank`
+      - `Audio/AMS2/Vehicles/Sort/.../<Auto>_AI.bank` (cuando corresponde)
+
+    Ventajas:
+    - Funciona inmediatamente en AMS2 v1.6+ stock con AMS2CM / Rocky CM sin necesitar Bootfiles.
+    - En bancos multi-evento o con eventos legacy usa nuestro motor quirúrgico `EVIB` Proxy
+      (1 solo grafo AC limpio, eventos no seleccionados 100% vanilla, Starter preservado).
+    - No modifica ningún archivo de tu instalación de Steam.
+    """
+    scope = audio_scope if audio_scope in ("full", "interior", "exterior") else "full"
+    ev_mode = event_target_mode if event_target_mode in ("all", "specific") else "all"
+
+    def _resolve_orig(p: Path | None) -> Path | None:
+        if p is None:
+            return None
+        if backup_dir is not None and getattr(vehicle, "vehicle_id", None):
+            bk = Path(backup_dir) / vehicle.vehicle_id / p.name
+            if bk.is_file():
+                return bk
+        orig_f = p.parent / f"{p.name}.orig"
+        if orig_f.is_file():
+            return orig_f
+        return p if p.is_file() else None
+
+    nat_p_path = _resolve_orig(getattr(vehicle, "bank_path", None))
+    if nat_p_path is None or not nat_p_path.is_file():
+        raise FileNotFoundError(f"Original vanilla Player .bank not found for '{getattr(vehicle, 'display_name', '')}'.")
+    nat_ai_path = _resolve_orig(getattr(vehicle, "ai_bank_path", None))
+    native_max_rpm = _extract_native_engine_max_rpm(nat_p_path)
+
+    rel_base = str(getattr(vehicle, "relative_audio_path", "") or "").replace("\\", "/").removesuffix(".bank").strip("/")
+    if not rel_base and ams2_root is not None:
+        try:
+            rel_base = Path(vehicle.bank_path).relative_to(Path(ams2_root)).with_suffix("").as_posix()
+        except Exception:
+            rel_base = f"Audio/AMS2/Vehicles/Sort/{Path(vehicle.bank_path).name}".removesuffix(".bank")
+    player_arc = f"{rel_base}.bank"
+    ai_arc_candidate = f"{rel_base}_AI.bank"
+
+    p_variants = list(getattr(vehicle, "player_engine_variants", None) or ())
+    ai_variants = list(getattr(vehicle, "ai_engine_variants", None) or ())
+    sel_p_low = {g.lower() for g in (selected_player_event_guids or ())}
+    sel_ai_low = {g.lower() for g in (selected_ai_event_guids or ())}
+
+    # Expandir padres EVIB automáticamente si se seleccionaron sub-eventos
+    if ev_mode == "specific":
+        from .vanilla_manager import VanillaVehicleManager
+        if p_variants and sel_p_low:
+            sel_p_low = VanillaVehicleManager.expand_evib_parent_guids(p_variants, sel_p_low)
+        if ai_variants and sel_ai_low:
+            sel_ai_low = VanillaVehicleManager.expand_evib_parent_guids(ai_variants, sel_ai_low)
+
+    use_surgical_c = bool(
+        direct_ac_bank is not None
+        and (
+            getattr(vehicle, "has_multi_engine_variants", False)
+            or (ev_mode == "specific" and (sel_p_low or sel_ai_low))
+        )
+    )
+
+    ai_bands_eff = ai_rpm_bands if ai_rpm_bands is not None else rpm_bands
+    bank_bytes: bytes
+    ai_bytes: bytes | None = None
+    preserved_starter = False
+    replaced_p_count = 0
+    replaced_ai_count = 0
+
+    if use_surgical_c and direct_ac_bank is not None:
+        ac_fsb_total = sum(len(sb.raw_fsb_bytes) for sb in direct_ac_bank.subbanks)
+        use_comp = ac_fsb_total > 20_000_000 and any(sl.mode == FSB5_MODE_PCM16 for sl in direct_ac_bank.slots)
+        direct_codec = FSB5_MODE_FADPCM if use_comp else None
+
+        ms = _load_ams2_master_strings_cached(ams2_root) if ams2_root is not None else {}
+        pmap_all = {guid_str_to_bytes(g): p for g, p in ms.items() if p.startswith("event:/")}
+
+        int_targets_p: list[bytes] = []
+        ext_targets_p: list[bytes] = []
+        all_ext_count_p = sum(1 for evv in p_variants if evv.role == "EngineExt")
+        for evv in p_variants:
+            if ev_mode == "specific" and evv.guid_str.lower() not in sel_p_low:
+                continue
+            gb = guid_str_to_bytes(evv.guid_str)
+            if evv.role == "EngineInt" and scope in ("full", "interior"):
+                int_targets_p.append(gb)
+            elif evv.role == "EngineExt" and scope in ("full", "exterior"):
+                ext_targets_p.append(gb)
+
+        if not int_targets_p and not ext_targets_p:
+            raise RuntimeError(f"No matching {scope} engine events selected in '{vehicle.display_name}'.")
+
+        tr_p_1copy: dict[str, str] = {}
+        if int_targets_p:
+            tr_p_1copy["EngineInt"] = bytes_to_guid_str(int_targets_p[0])
+        if ext_targets_p:
+            tr_p_1copy["EngineExt"] = bytes_to_guid_str(ext_targets_p[0])
+
+        direct_res = build_direct_ported_bank_from_ac(
+            ac_bank=direct_ac_bank,
+            mod_identifier=vehicle.car_name,
+            standalone_guids=False,
+            target_role_guids=tr_p_1copy,
+            target_role_paths=getattr(vehicle, "event_paths", None),
+            target_bank_guid=getattr(vehicle, "bank_guid", None) or None,
+            target_param_names=getattr(vehicle, "target_parameters", None),
+            target_ctrl_params=getattr(vehicle, "ctrl_parameters", None),
+            target_role_buses=getattr(vehicle, "ai_event_buses", None),
+            rpm_bands=rpm_bands,
+            mute_secondary_pops=False,
+            native_bank_path=nat_p_path,
+            invert_spatial_cone=(invert_spatial_cone if scope != "interior" else False),
+            mappings=mappings,
+            output_codec_mode=direct_codec,
+            prune_unused_samples=use_comp,
+            extra_role_variants=None,
+            prefer_throttle_param=bool(getattr(vehicle, "prefers_throttle_player", False)),
+            target_max_rpm=native_max_rpm,
+            library=library,
+            active_scope=scope,
+        )
+        cached_blobs = direct_res.fsb_blobs_cache if use_comp else None
+
+        ac_int_gb = guid_str_to_bytes(direct_res.role_to_event_guid["EngineInt"]) if "EngineInt" in direct_res.role_to_event_guid else None
+        ac_ext_gb = guid_str_to_bytes(direct_res.role_to_event_guid["EngineExt"]) if "EngineExt" in direct_res.role_to_event_guid else None
+
+        sil_exh_p: set[bytes] = set()
+        has_ac_exh = any(any(k in (ev.path or "").lower() for k in ("exhaust", "tailpipe", "muffler")) for ev in direct_ac_bank.events)
+        if scope in ("full", "exterior") and not has_ac_exh and ext_targets_p and len(ext_targets_p) >= max(1, all_ext_count_p):
+            ev_g = getattr(vehicle, "event_guids", None) or {}
+            if "Exhaust" in ev_g:
+                sil_exh_p.add(guid_str_to_bytes(ev_g["Exhaust"]))
+            for g_ex, _ in (getattr(vehicle, "extra_event_variants", None) or {}).get("Exhaust", ()):
+                sil_exh_p.add(guid_str_to_bytes(g_ex))
+
+        orig_nat_p_bank = FmodBank(nat_p_path)
+        p_seed_sig = hashlib.sha256(b"".join(sorted(int_targets_p + ext_targets_p)) + (direct_ac_bank.bank_guid or b"")).hexdigest()[:10]
+        bank_bytes, _meta_p = graft_ac_into_native_bank_surgical(
+            native_bank=orig_nat_p_bank,
+            ported_ac_bank=FmodBank(raw=direct_res.bank_bytes),
+            ac_int_event_guid=ac_int_gb,
+            ac_ext_event_guid=ac_ext_gb,
+            target_int_guids=int_targets_p,
+            target_ext_guids=ext_targets_p,
+            silence_native_guids=sil_exh_p,
+            event_paths_map=pmap_all,
+            is_ai_bank=False,
+            native_panners=_extract_native_exterior_spatializers(nat_p_path),
+            default_prefer_throttle=bool(getattr(vehicle, "prefers_throttle_player", False)),
+            mod_identifier=vehicle.car_name,
+            seed_tag=f"cmzip_surgical:p:{scope}:{p_seed_sig}",
+            original_native_bank=orig_nat_p_bank,
+        )
+        replaced_p_count = len(int_targets_p) + len(ext_targets_p)
+        preserved_starter = bool(
+            "Starter" in (getattr(vehicle, "event_guids", None) or {})
+            or "Starting" in (getattr(vehicle, "event_guids", None) or {})
+        )
+
+        # AI bank quirúrgico (en scopes full y exterior)
+        if build_ai_bank and scope in ("full", "exterior") and nat_ai_path and nat_ai_path.is_file():
+            int_targets_ai: list[bytes] = []
+            ext_targets_ai: list[bytes] = []
+            for evv in ai_variants:
+                if ev_mode == "specific" and evv.guid_str.lower() not in sel_ai_low:
+                    continue
+                gb = guid_str_to_bytes(evv.guid_str)
+                if evv.role == "ai_engine_int" and scope == "full":
+                    int_targets_ai.append(gb)
+                elif evv.role in ("ai_engine_main", "ai_engine_live", "ai_engine_ext"):
+                    ext_targets_ai.append(gb)
+
+            if int_targets_ai or ext_targets_ai:
+                tr_ai_1copy: dict[str, str] = {}
+                if int_targets_ai:
+                    tr_ai_1copy["ai_engine_int"] = bytes_to_guid_str(int_targets_ai[0])
+                if ext_targets_ai:
+                    tr_ai_1copy["ai_engine_ext"] = bytes_to_guid_str(ext_targets_ai[0])
+                ai_res = build_direct_ported_bank_from_ac(
+                    ac_bank=direct_ac_bank,
+                    mod_identifier=f"{vehicle.car_name}_AI",
+                    standalone_guids=False,
+                    target_role_guids=tr_ai_1copy,
+                    target_role_paths=getattr(vehicle, "ai_event_paths", None),
+                    target_bank_guid=getattr(vehicle, "ai_bank_guid", None) or None,
+                    target_param_names=getattr(vehicle, "target_parameters", None),
+                    target_ctrl_params=getattr(vehicle, "ctrl_parameters", None),
+                    target_role_buses=getattr(vehicle, "ai_event_buses", None),
+                    rpm_bands=ai_bands_eff,
+                    is_ai_bank=True,
+                    mute_secondary_pops=mute_pops,
+                    native_bank_path=nat_ai_path,
+                    invert_spatial_cone=False,
+                    mappings=mappings,
+                    output_codec_mode=direct_codec,
+                    prune_unused_samples=use_comp,
+                    cached_fsb_blobs=cached_blobs,
+                    extra_role_variants=None,
+                    prefer_throttle_param=bool(getattr(vehicle, "prefers_throttle_ai", False)),
+                    target_max_rpm=native_max_rpm,
+                    library=library,
+                    active_scope=scope,
+                )
+                ac_ai_int_gb = guid_str_to_bytes(ai_res.role_to_event_guid["ai_engine_int"]) if "ai_engine_int" in ai_res.role_to_event_guid else None
+                ac_ai_ext_gb = (
+                    guid_str_to_bytes(ai_res.role_to_event_guid["ai_engine_ext"])
+                    if "ai_engine_ext" in ai_res.role_to_event_guid
+                    else (guid_str_to_bytes(ai_res.role_to_event_guid["EngineExt"]) if "EngineExt" in ai_res.role_to_event_guid else None)
+                )
+                orig_nat_ai_bank = FmodBank(nat_ai_path)
+                ai_seed_sig = hashlib.sha256(b"".join(sorted(int_targets_ai + ext_targets_ai)) + (direct_ac_bank.bank_guid or b"")).hexdigest()[:10]
+                ai_bytes, _meta_ai = graft_ac_into_native_bank_surgical(
+                    native_bank=orig_nat_ai_bank,
+                    ported_ac_bank=FmodBank(raw=ai_res.bank_bytes),
+                    ac_int_event_guid=ac_ai_int_gb,
+                    ac_ext_event_guid=ac_ai_ext_gb,
+                    target_int_guids=int_targets_ai,
+                    target_ext_guids=ext_targets_ai,
+                    silence_native_guids=set(),
+                    event_paths_map=pmap_all,
+                    is_ai_bank=True,
+                    native_panners=_extract_native_exterior_spatializers(nat_ai_path),
+                    default_prefer_throttle=bool(getattr(vehicle, "prefers_throttle_ai", False)),
+                    mod_identifier=f"{vehicle.car_name}_AI",
+                    seed_tag=f"cmzip_surgical:ai:{scope}:{ai_seed_sig}",
+                    original_native_bank=orig_nat_ai_bank,
+                )
+                replaced_ai_count = len(int_targets_ai) + len(ext_targets_ai)
+    elif direct_ac_bank is not None:
+        # Vehículo vanilla de 1 solo auto (ruta estándar Direct AC + Starter preservado o fusión parcial por alcance)
+        ac_fsb_total = sum(len(sb.raw_fsb_bytes) for sb in direct_ac_bank.subbanks)
+        use_comp = ac_fsb_total > 20_000_000 and any(sl.mode == FSB5_MODE_PCM16 for sl in direct_ac_bank.slots)
+        direct_codec = FSB5_MODE_FADPCM if use_comp else None
+
+        if scope == "full":
+            p_res = build_direct_ported_bank_from_ac(
+                ac_bank=direct_ac_bank,
+                mod_identifier=vehicle.car_name,
+                standalone_guids=False,
+                target_role_guids=getattr(vehicle, "event_guids", None),
+                target_role_paths=getattr(vehicle, "event_paths", None),
+                target_bank_guid=getattr(vehicle, "bank_guid", None) or None,
+                target_param_names=getattr(vehicle, "target_parameters", None),
+                target_ctrl_params=getattr(vehicle, "ctrl_parameters", None),
+                rpm_bands=rpm_bands,
+                mute_secondary_pops=False,
+                native_bank_path=nat_p_path,
+                invert_spatial_cone=invert_spatial_cone,
+                mappings=mappings,
+                output_codec_mode=direct_codec,
+                prune_unused_samples=use_comp,
+                extra_role_variants=getattr(vehicle, "extra_event_variants", None) or None,
+                prefer_throttle_param=bool(getattr(vehicle, "prefers_throttle_player", False)),
+                target_max_rpm=native_max_rpm,
+                library=library,
+                active_scope="full",
+            )
+            bank_bytes = p_res.bank_bytes
+            cached_blobs = p_res.fsb_blobs_cache if use_comp else None
+            ev_g = getattr(vehicle, "event_guids", None) or {}
+            preserved_starter = bool(
+                "Starter" in p_res.role_to_event_guid
+                or "Starting" in p_res.role_to_event_guid
+                or "Starter" in ev_g
+                or "Starting" in ev_g
+            )
+            replaced_p_count = len([r for r in ("EngineInt", "EngineExt") if r in ev_g])
+
+            if build_ai_bank and nat_ai_path and nat_ai_path.is_file() and getattr(vehicle, "ai_event_guids", None):
+                ai_res = build_direct_ported_bank_from_ac(
+                    ac_bank=direct_ac_bank,
+                    mod_identifier=f"{vehicle.car_name}_AI",
+                    standalone_guids=False,
+                    target_role_guids=vehicle.ai_event_guids,
+                    target_role_paths=vehicle.ai_event_paths,
+                    target_bank_guid=vehicle.ai_bank_guid or None,
+                    target_param_names=getattr(vehicle, "target_parameters", None),
+                    target_ctrl_params=getattr(vehicle, "ctrl_parameters", None),
+                    target_role_buses=getattr(vehicle, "ai_event_buses", None),
+                    rpm_bands=ai_bands_eff,
+                    is_ai_bank=True,
+                    mute_secondary_pops=mute_pops,
+                    native_bank_path=nat_ai_path,
+                    invert_spatial_cone=False,
+                    mappings=mappings,
+                    output_codec_mode=direct_codec,
+                    prune_unused_samples=use_comp,
+                    cached_fsb_blobs=cached_blobs,
+                    extra_role_variants=getattr(vehicle, "extra_ai_event_variants", None) or None,
+                    prefer_throttle_param=bool(getattr(vehicle, "prefers_throttle_ai", False)),
+                    target_max_rpm=native_max_rpm,
+                    library=library,
+                    active_scope="full",
+                )
+                ai_bytes = ai_res.bank_bytes
+                replaced_ai_count = len(vehicle.ai_event_guids)
+        else:
+            # Alcance parcial ('interior' o 'exterior') en vehículo de 1 solo auto
+            rep_p, sil_p, pmap_p, ex_p = collect_vanilla_scope_targets(vehicle, direct_ac_bank, scope, is_ai=False)
+            p_res = build_direct_ported_bank_from_ac(
+                ac_bank=direct_ac_bank,
+                mod_identifier=vehicle.car_name,
+                standalone_guids=False,
+                target_role_guids=getattr(vehicle, "event_guids", None),
+                target_role_paths=getattr(vehicle, "event_paths", None),
+                target_bank_guid=getattr(vehicle, "bank_guid", None) or None,
+                target_param_names=getattr(vehicle, "target_parameters", None),
+                target_ctrl_params=getattr(vehicle, "ctrl_parameters", None),
+                rpm_bands=rpm_bands,
+                mute_secondary_pops=False,
+                native_bank_path=nat_p_path,
+                invert_spatial_cone=(invert_spatial_cone if scope != "interior" else False),
+                mappings=mappings,
+                output_codec_mode=direct_codec,
+                prune_unused_samples=use_comp,
+                extra_role_variants=ex_p or None,
+                prefer_throttle_param=bool(getattr(vehicle, "prefers_throttle_player", False)),
+                target_max_rpm=native_max_rpm,
+                library=library,
+                active_scope=scope,
+            )
+            cached_blobs = p_res.fsb_blobs_cache if use_comp else None
+            bank_bytes = merge_ported_events_into_native_bank(
+                native_bank=FmodBank(nat_p_path),
+                ported_bank=FmodBank(raw=p_res.bank_bytes),
+                replace_event_guids=rep_p,
+                silence_native_event_guids=sil_p,
+                event_paths_map=pmap_p,
+                mod_identifier=vehicle.car_name,
+                seed_tag=f"cmzip_partial:p:{scope}",
+            )
+            replaced_p_count = len(rep_p)
+            preserved_starter = bool(
+                "Starter" in (getattr(vehicle, "event_guids", None) or {})
+                or "Starting" in (getattr(vehicle, "event_guids", None) or {})
+            )
+
+            if build_ai_bank and scope == "exterior" and nat_ai_path and nat_ai_path.is_file() and getattr(vehicle, "ai_event_guids", None):
+                rep_ai, sil_ai, pmap_ai, ex_ai = collect_vanilla_scope_targets(vehicle, direct_ac_bank, scope, is_ai=True)
+                ai_res = build_direct_ported_bank_from_ac(
+                    ac_bank=direct_ac_bank,
+                    mod_identifier=f"{vehicle.car_name}_AI",
+                    standalone_guids=False,
+                    target_role_guids=vehicle.ai_event_guids,
+                    target_role_paths=vehicle.ai_event_paths,
+                    target_bank_guid=vehicle.ai_bank_guid or None,
+                    target_param_names=getattr(vehicle, "target_parameters", None),
+                    target_ctrl_params=getattr(vehicle, "ctrl_parameters", None),
+                    target_role_buses=getattr(vehicle, "ai_event_buses", None),
+                    rpm_bands=ai_bands_eff,
+                    is_ai_bank=True,
+                    mute_secondary_pops=mute_pops,
+                    native_bank_path=nat_ai_path,
+                    invert_spatial_cone=False,
+                    mappings=mappings,
+                    output_codec_mode=direct_codec,
+                    prune_unused_samples=use_comp,
+                    cached_fsb_blobs=cached_blobs,
+                    extra_role_variants=ex_ai or None,
+                    prefer_throttle_param=bool(getattr(vehicle, "prefers_throttle_ai", False)),
+                    target_max_rpm=native_max_rpm,
+                    library=library,
+                    active_scope=scope,
+                )
+                ai_bytes = merge_ported_events_into_native_bank(
+                    native_bank=FmodBank(nat_ai_path),
+                    ported_bank=FmodBank(raw=ai_res.bank_bytes),
+                    replace_event_guids=rep_ai,
+                    silence_native_event_guids=sil_ai,
+                    event_paths_map=pmap_ai,
+                    mod_identifier=f"{vehicle.car_name}_AI",
+                    seed_tag=f"cmzip_partial:ai:{scope}",
+                )
+                replaced_ai_count = len(rep_ai)
+    else:
+        eff_donor = donor or FmodBank(nat_p_path)
+        p_res = build_ported_bank(
+            donor=eff_donor,
+            mappings=mappings or [],
+            library=library,
+            mod_identifier=vehicle.car_name,
+            standalone_guids=False,
+            sync_autopitch=sync_autopitch,
+            output_codec_mode=output_codec_mode,
+            rpm_bands=rpm_bands,
+            throttle_cut=throttle_cut,
+        )
+        bank_bytes = p_res.bank_bytes
+        replaced_p_count = len(p_res.role_to_event_guid)
+        preserved_starter = "Starter" in p_res.role_to_event_guid or "Starting" in p_res.role_to_event_guid
+        if build_ai_bank and scope in ("full", "exterior") and nat_ai_path and nat_ai_path.is_file() and library is not None:
+            nat_ai_b = FmodBank(nat_ai_path)
+            ai_res = build_ported_bank(
+                donor=nat_ai_b,
+                mappings=auto_map_samples(nat_ai_b, library),
+                library=library,
+                mod_identifier=f"{vehicle.car_name}_AI",
+                standalone_guids=False,
+                sync_autopitch=sync_autopitch,
+                output_codec_mode=output_codec_mode,
+                rpm_bands=ai_bands_eff,
+            )
+            ai_bytes = ai_res.bank_bytes
+            replaced_ai_count = len(ai_res.role_to_event_guid)
+
+    # Validar integridad estructural FMOD de ambos bancos antes de escribir el .zip
+    p_errs = verify_fmod_bank_integrity(bank_bytes)
+    if p_errs:
+        raise RuntimeError("FMOD integrity check failed on Player .bank: " + "; ".join(p_errs[:4]))
+    if ai_bytes is not None:
+        ai_errs = verify_fmod_bank_integrity(ai_bytes)
+        if ai_errs:
+            raise RuntimeError("FMOD integrity check failed on AI .bank: " + "; ".join(ai_errs[:4]))
+
+    zip_output_path = Path(zip_output_path)
+    zip_output_path.parent.mkdir(parents=True, exist_ok=True)
+    # AMS2CM (OpenSimTools/AMS2CM) detecta la raíz del mod escaneando el directorio padre
+    # de archivos regulares contra ModInstallConfig.DirsAtRoot:
+    #   cameras, characters, effects, gui, pakfiles, render, text, tracks, userdata, upgrade, vehicles
+    # Como "Audio" NO está en DirsAtRoot pero "Vehicles" SÍ, un .zip que solo contenga
+    # `Audio/AMS2/Vehicles/Sort/.../*.bank` hace que AMS2CM considere `Audio\AMS2` como raíz
+    # y extraiga los bancos erróneamente a `Vehicles\Sort\...` en lugar de `Audio\AMS2\Vehicles\Sort\...`.
+    # Incluir este pequeño manifiesto en `UserData/AMS2_Sound_Mods/<stem>.txt` ancla la raíz en `""`
+    # (sin tocar `UserData/Mods/`, sin depender de Bootfiles y compatible con JSGME/OVGME/manual).
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", zip_output_path.stem).strip("._") or "AMS2_Sound_Mod"
+    anchor_arc = f"UserData/AMS2_Sound_Mods/{safe_stem}.txt"
+    veh_label = getattr(vehicle, "display_name", Path(player_arc).stem)
+    anchor_lines = [
+        f"AMS2 Sound Mod - {veh_label}",
+        f"Scope: {scope} | Events: {ev_mode} | Surgical EVIB: {'yes' if use_surgical_c else 'no'}",
+        "Installed audio banks:",
+        f"  - {player_arc}",
+    ]
+    if ai_bytes is not None:
+        anchor_lines.append(f"  - {ai_arc_candidate}")
+    anchor_lines.extend([
+        "",
+        "This info file also anchors the archive root for AMS2CM (which recognizes",
+        "UserData/ in DirsAtRoot) so Audio/AMS2/Vehicles/Sort/... is extracted to",
+        "the exact game Audio directory with automatic backup & restore.",
+        "You can also install manually by dragging the Audio/ folder into your",
+        "Automobilista 2 installation folder.",
+    ])
+    anchor_bytes = ("\n".join(anchor_lines) + "\n").encode("utf-8")
+
+    zip_entries: list[str] = []
+    with zipfile.ZipFile(zip_output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        zf.writestr(player_arc, bank_bytes)
+        zip_entries.append(player_arc)
+        if ai_bytes is not None:
+            zf.writestr(ai_arc_candidate, ai_bytes)
+            zip_entries.append(ai_arc_candidate)
+        zf.writestr(anchor_arc, anchor_bytes)
+        zip_entries.append(anchor_arc)
+
+    return VanillaBankModZipSummary(
+        zip_path=zip_output_path,
+        vehicle_display_name=getattr(vehicle, "display_name", Path(player_arc).stem),
+        audio_scope=scope,
+        surgical_mode=use_surgical_c,
+        event_target_mode=ev_mode,
+        player_bank_arc=player_arc,
+        ai_bank_arc=(ai_arc_candidate if ai_bytes is not None else None),
+        zip_entries=zip_entries,
+        preserved_starter=preserved_starter,
+        replaced_player_events=replaced_p_count,
+        replaced_ai_events=replaced_ai_count,
+    )
+
+
+def export_modified_vanilla_to_mod_zip(
+    zip_output_path: Path,
+    vehicle: Any,
+    ams2_root: Path | None = None,
+) -> VanillaBankModZipSummary:
+    """Empaqueta un sonido vanilla YA modificado en disco en un `.zip` listo para Content Manager (AMS2CM)."""
+    p_path = getattr(vehicle, "bank_path", None)
+    if p_path is None or not Path(p_path).is_file():
+        raise FileNotFoundError(f"Modified Player .bank not found for '{getattr(vehicle, 'display_name', '')}'.")
+    p_path = Path(p_path)
+    p_bytes = p_path.read_bytes()
+    p_errs = verify_fmod_bank_integrity(p_bytes)
+    if p_errs:
+        raise RuntimeError("FMOD integrity check failed on Player .bank: " + "; ".join(p_errs[:4]))
+
+    rel_base = str(getattr(vehicle, "relative_audio_path", "") or "").replace("\\", "/").removesuffix(".bank").strip("/")
+    if not rel_base and ams2_root is not None:
+        try:
+            rel_base = p_path.relative_to(Path(ams2_root)).with_suffix("").as_posix()
+        except Exception:
+            rel_base = f"Audio/AMS2/Vehicles/Sort/{p_path.name}".removesuffix(".bank")
+    player_arc = f"{rel_base}.bank"
+    ai_arc_candidate = f"{rel_base}_AI.bank"
+
+    scope = getattr(vehicle, "modified_scope", "full") or "full"
+    ai_bytes: bytes | None = None
+    ai_path = getattr(vehicle, "ai_bank_path", None)
+    if scope != "interior" and ai_path is not None and Path(ai_path).is_file():
+        ai_raw = Path(ai_path).read_bytes()
+        ai_errs = verify_fmod_bank_integrity(ai_raw)
+        if ai_errs:
+            raise RuntimeError("FMOD integrity check failed on AI .bank: " + "; ".join(ai_errs[:4]))
+        ai_bytes = ai_raw
+
+    zip_output_path = Path(zip_output_path)
+    zip_output_path.parent.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", zip_output_path.stem).strip("._") or "AMS2_Sound_Mod"
+    anchor_arc = f"UserData/AMS2_Sound_Mods/{safe_stem}.txt"
+    veh_label = getattr(vehicle, "display_name", Path(player_arc).stem)
+    anchor_lines = [
+        f"AMS2 Sound Mod - {veh_label}",
+        f"Scope: {scope}",
+        "Installed audio banks:",
+        f"  - {player_arc}",
+    ]
+    if ai_bytes is not None:
+        anchor_lines.append(f"  - {ai_arc_candidate}")
+    anchor_bytes = ("\n".join(anchor_lines) + "\n").encode("utf-8")
+
+    zip_entries: list[str] = []
+    with zipfile.ZipFile(zip_output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        zf.writestr(player_arc, p_bytes)
+        zip_entries.append(player_arc)
+        if ai_bytes is not None:
+            zf.writestr(ai_arc_candidate, ai_bytes)
+            zip_entries.append(ai_arc_candidate)
+        zf.writestr(anchor_arc, anchor_bytes)
+        zip_entries.append(anchor_arc)
+
+    return VanillaBankModZipSummary(
+        zip_path=zip_output_path,
+        vehicle_display_name=veh_label,
+        audio_scope=scope,
+        surgical_mode=bool(getattr(vehicle, "surgical_layers", None)),
+        event_target_mode="specific" if getattr(vehicle, "modified_player_event_guids", None) else "all",
+        player_bank_arc=player_arc,
+        ai_bank_arc=(ai_arc_candidate if ai_bytes is not None else None),
+        zip_entries=zip_entries,
+        preserved_starter=True,
+        replaced_player_events=len(getattr(vehicle, "modified_player_event_guids", None) or ()),
+        replaced_ai_events=len(getattr(vehicle, "modified_ai_event_guids", None) or ()),
     )

@@ -898,7 +898,7 @@ class FmodBank:
                                 ap_g, ref_rpm, inf_loop, rbus = _parse_inst_chunk(raw[sps:spe])
                         if mg:
                             muis_map[mg] = (children, ap_g, ref_rpm, inf_loop, rbus)
-                    elif ltype == b"EVIN":
+                    elif ltype in (b"EVIT", b"EVIN"):
                         for scid, sps, spe, _ in iter_riff_chunks(raw, ps + 4, pe):
                             if scid == b"EVIB" and spe - sps >= 32:
                                 evis_map[raw[sps : sps + 16]] = raw[sps + 16 : sps + 32]
