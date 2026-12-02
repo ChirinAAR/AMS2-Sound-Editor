@@ -15,7 +15,7 @@ The main goal of this tool is not to be "a conversion tool", but rather let soun
 - Not every vanilla car sound works correctly
 - Game can crash if the .bank is way too heavy
 - Audio stutters on a race against cars with custom sounds
-- Car sounds way quieter compared to vanilla sounds (gotta learn more about the Exhaust event)
+- Car sounds way quieter compared to vanilla sounds
 
 ## Credits
 - ohyeah2389 (Open Madness Vehicle Tools) for the packer and unpacker of .csdbin files
